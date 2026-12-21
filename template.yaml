@@ -1,0 +1,207 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Alpha Tross - AI-mediated social network backend (Lambda + API Gateway + Cognito)
+
+Parameters:
+  AtlasUri:
+    Type: String
+    NoEcho: true
+    Description: MongoDB Atlas connection string
+  S3BucketName:
+    Type: String
+    Default: alpha-tross-files
+    Description: S3 bucket for file relay
+
+Globals:
+  Function:
+    Timeout: 30
+    Runtime: python3.12
+    Environment:
+      Variables:
+        ATLAS_URI: !Ref AtlasUri
+        S3_BUCKET: !Ref S3BucketName
+
+Resources:
+  # Shared layer: MCP SDK + PyMongo + privacy gate + db module
+  AlphaTrossLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: alpha-tross-common
+      Description: Shared MCP SDK, PyMongo, privacy gate, db connection
+      ContentUri: layers/common/
+      CompatibleRuntimes: [python3.12]
+
+  # Cognito User Pool for auth
+  AlphaTrossUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: alpha-tross-users
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+
+  AlphaTrossUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref AlphaTrossUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+
+  # API Gateway
+  AlphaTrossApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt AlphaTrossUserPool.Arn
+
+  # Lambda functions - one per tool
+  DiscoverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: discover.handle_discover
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Discover:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /discover
+            Method: POST
+
+  RelayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: relay.handle_relay
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Relay:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /relay
+            Method: POST
+
+  InviteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: invite.handle_create_invite
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        CreateInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /invite
+            Method: POST
+        UseInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /invite/{token}
+            Method: POST
+
+  FeedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: feed.handle_feed
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Feed:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /feed
+            Method: GET
+
+  FamilyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: family.handle_register_agent
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        RegisterAgent:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /agents
+            Method: POST
+        CheckPath:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /agents/path
+            Method: POST
+
+  FileRelayUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: file_relay.handle_upload
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Upload:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /files/upload
+            Method: POST
+
+  FileRelayConfirmFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: file_relay.handle_confirm
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Confirm:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /files/confirm
+            Method: POST
+
+  FileRelayRelayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: file_relay.handle_relay
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        RelayFile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /files/relay
+            Method: POST
+
+  # S3 bucket for file relay
+  FileBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref S3BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireUploads
+            Prefix: uploads/
+            ExpirationInDays: 30
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub "https://\${AlphaTrossApi}.execute-api.\${AWS::Region}.amazonaws.com/prod"
+  UserPoolId:
+    Value: !Ref AlphaTrossUserPool
+  UserPoolClientId:
+    Value: !Ref AlphaTrossUserPoolClient
