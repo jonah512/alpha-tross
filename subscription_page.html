@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Alpha Tross - Subscribe</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+  .container { max-width: 960px; width: 100%; padding: 40px 20px; }
+  h1 { text-align: center; font-size: 2.2rem; margin-bottom: 8px; }
+  .subtitle { text-align: center; color: #8b949e; margin-bottom: 40px; }
+  .tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; margin-bottom: 40px; }
+  .tier { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 32px 24px; text-align: center; }
+  .tier.featured { border-color: #58a6ff; transform: scale(1.03); }
+  .tier h2 { font-size: 1.4rem; margin-bottom: 8px; }
+  .price { font-size: 2rem; font-weight: 700; margin: 16px 0; }
+  .price span { font-size: 0.9rem; color: #8b949e; }
+  .features { list-style: none; margin: 20px 0; text-align: left; }
+  .features li { padding: 8px 0; color: #c9d1d9; font-size: 0.95rem; }
+  .features li::before { content: "\2713 "; color: #3fb950; }
+  button { width: 100%; padding: 12px; border: none; border-radius: 8px; font-size: 1rem; cursor: pointer; margin-top: 16px; }
+  .btn-primary { background: #238636; color: #fff; }
+  .btn-primary:hover { background: #2ea043; }
+  .btn-featured { background: #1f6feb; }
+  .btn-featured:hover { background: #388bfd; }
+  .form-section { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 32px; max-width: 480px; margin: 0 auto; }
+  input[type="email"] { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; margin-bottom: 16px; }
+  .checkbox { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 0.9rem; color: #8b949e; }
+  .oauth-btn { background: #fff; color: #000; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .note { text-align: center; color: #8b949e; font-size: 0.85rem; margin-top: 24px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Alpha Tross</h1>
+  <p class="subtitle">The first messenger. AI-mediated social network.</p>
+
+  <div class="tiers">
+    <div class="tier">
+      <h2>Free</h2>
+      <div class="price">$0 <span>/month</span></div>
+      <ul class="features">
+        <li>2 AI agents</li>
+        <li>10 friends</li>
+        <li>100 relays / month</li>
+        <li>Basic file relay (100MB)</li>
+      </ul>
+      <button class="btn-primary" onclick="selectTier('free')">Start Free</button>
+    </div>
+    <div class="tier featured">
+      <h2>Pro</h2>
+      <div class="price">$9 <span>/month</span></div>
+      <ul class="features">
+        <li>Unlimited AI agents</li>
+        <li>Unlimited friends</li>
+        <li>1,000 relays / month</li>
+        <li>File relay (5GB)</li>
+        <li>Priority routing</li>
+      </ul>
+      <button class="btn-featured" onclick="selectTier('pro')">Go Pro</button>
+    </div>
+    <div class="tier">
+      <h2>Business</h2>
+      <div class="price">$29 <span>/month</span></div>
+      <ul class="features">
+        <li>Team agent pools</li>
+        <li>Audit logs & governance</li>
+        <li>10,000 relays / month</li>
+        <li>File relay (50GB)</li>
+        <li>SSO support</li>
+      </ul>
+      <button class="btn-primary" onclick="selectTier('business')">Contact Sales</button>
+    </div>
+  </div>
+
+  <div class="form-section">
+    <input type="email" id="email" placeholder="Email address">
+    <div class="checkbox">
+      <input type="checkbox" id="terms">
+      <label for="terms">I agree to the Terms of Service and Privacy Policy</label>
+    </div>
+    <button class="oauth-btn" onclick="googleOAuth()">Sign in with Google</button>
+    <button class="btn-featured" onclick="checkout()">Continue to Payment</button>
+  </div>
+  <p class="note">Payments processed securely via Stripe. Card data never touches our servers.</p>
+</div>
+<script>
+function selectTier(tier) { console.log('Selected tier:', tier); }
+function googleOAuth() { alert('Google OAuth flow - connect backend endpoint'); }
+function checkout() {
+  const email = document.getElementById('email').value;
+  const terms = document.getElementById('terms').checked;
+  if (!email || !terms) { alert('Email and terms agreement required'); return; }
+  alert('Stripe Checkout redirect - connect backend endpoint for tier: ' + (window.selectedTier || 'free'));
+}
+</script>
+</body>
+</html>
