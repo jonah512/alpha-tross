@@ -200,7 +200,7 @@ Resources:
 
 Outputs:
   ApiEndpoint:
-    Value: !Sub "https://\${AlphaTrossApi}.execute-api.\${AWS::Region}.amazonaws.com/prod"
+    Value: !Sub "https://${AlphaTrossApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
   UserPoolId:
     Value: !Ref AlphaTrossUserPool
   UserPoolClientId:
