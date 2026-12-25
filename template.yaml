@@ -3,10 +3,6 @@ Transform: AWS::Serverless-2016-10-31
 Description: Alpha Tross - AI-mediated social network backend (Lambda + API Gateway + Cognito)
 
 Parameters:
-  AtlasUri:
-    Type: String
-    NoEcho: true
-    Description: MongoDB Atlas connection string
   S3BucketName:
     Type: String
     Default: alpha-tross-files
@@ -18,8 +14,20 @@ Globals:
     Runtime: python3.12
     Environment:
       Variables:
-        ATLAS_URI: !Ref AtlasUri
         S3_BUCKET: !Ref S3BucketName
+    Policies:
+      - DynamoDBCrudPolicy:
+          TableName: !Ref UsersTable
+      - DynamoDBCrudPolicy:
+          TableName: !Ref RelationshipsTable
+      - DynamoDBCrudPolicy:
+          TableName: !Ref PostsTable
+      - DynamoDBCrudPolicy:
+          TableName: !Ref AgentsTable
+      - DynamoDBCrudPolicy:
+          TableName: !Ref InvitesTable
+      - DynamoDBCrudPolicy:
+          TableName: !Ref QuotaTable
 
 Resources:
   # Shared layer: MCP SDK + PyMongo + privacy gate + db module
@@ -27,7 +35,7 @@ Resources:
     Type: AWS::Serverless::LayerVersion
     Properties:
       LayerName: alpha-tross-common
-      Description: Shared MCP SDK, PyMongo, privacy gate, db connection
+      Description: Shared privacy gate, agent family, DynamoDB helpers
       ContentUri: layers/common/
       CompatibleRuntimes: [python3.12]
 
@@ -197,6 +205,87 @@ Resources:
           - Id: ExpireUploads
             Prefix: uploads/
             ExpirationInDays: 30
+
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+
+  RelationshipsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-relationships
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: from_user
+          AttributeType: S
+        - AttributeName: to_user
+          AttributeType: S
+      KeySchema:
+        - AttributeName: from_user
+          KeyType: HASH
+        - AttributeName: to_user
+          KeyType: RANGE
+
+  PostsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-posts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: post_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: post_id
+          KeyType: HASH
+
+  AgentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-agents
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: agent_name
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: agent_name
+          KeyType: RANGE
+
+  InvitesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-invites
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: token
+          AttributeType: S
+      KeySchema:
+        - AttributeName: token
+          KeyType: HASH
+
+  QuotaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-quota
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: request_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: request_id
+          KeyType: HASH
 
 Outputs:
   ApiEndpoint:
