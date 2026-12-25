@@ -12,7 +12,6 @@ Globals:
   Function:
     Timeout: 30
     Runtime: python3.12
-    Role: !GetAtt LambdaRole.Arn
     Environment:
       Variables:
         S3_BUCKET: !Ref S3BucketName
