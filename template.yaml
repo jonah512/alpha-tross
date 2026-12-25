@@ -12,24 +12,46 @@ Globals:
   Function:
     Timeout: 30
     Runtime: python3.12
+    Role: !GetAtt LambdaRole.Arn
     Environment:
       Variables:
         S3_BUCKET: !Ref S3BucketName
-    Policies:
-      - DynamoDBCrudPolicy:
-          TableName: !Ref UsersTable
-      - DynamoDBCrudPolicy:
-          TableName: !Ref RelationshipsTable
-      - DynamoDBCrudPolicy:
-          TableName: !Ref PostsTable
-      - DynamoDBCrudPolicy:
-          TableName: !Ref AgentsTable
-      - DynamoDBCrudPolicy:
-          TableName: !Ref InvitesTable
-      - DynamoDBCrudPolicy:
-          TableName: !Ref QuotaTable
 
 Resources:
+
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource:
+                  - !GetAtt UsersTable.Arn
+                  - !GetAtt RelationshipsTable.Arn
+                  - !GetAtt PostsTable.Arn
+                  - !GetAtt AgentsTable.Arn
+                  - !GetAtt InvitesTable.Arn
+                  - !GetAtt QuotaTable.Arn
+
   # Shared layer: MCP SDK + PyMongo + privacy gate + db module
   AlphaTrossLayer:
     Type: AWS::Serverless::LayerVersion
