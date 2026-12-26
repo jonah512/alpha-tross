@@ -16,14 +16,16 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
-let toastTimer;
-function toast(message, fault = false) {
-  const el = document.getElementById("toast");
-  el.textContent = message;
-  el.className = fault ? "fault" : "";
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.textContent = ""; }, 5000);
+const output = document.getElementById("output");
+const MAX_LINES = 200;
+
+/** Write to the console at the bottom of the page. */
+function print(text, className = "") {
+  output.append(h("div", { className }, text));
+  while (output.childElementCount > MAX_LINES) output.firstChild.remove();
+  output.scrollTop = output.scrollHeight;
 }
+const toast = (message, fault = false) => print(message, fault ? "fault" : "");
 
 const ERRORS = {
   relationship_not_connected: "You are not connected with this person.",
@@ -154,6 +156,7 @@ async function api(method, path, body, retry = true) {
     }
     store.removeItem("idToken");
     store.removeItem("refreshToken");
+    output.replaceChildren(); // it may hold messages
     landing();
     throw new Error("Your session expired. Sign in again.");
   }
@@ -176,21 +179,26 @@ function landing() {
     : h("button", { className: "primary", onclick: action(signIn) }, "Sign in / Register");
   const spec = (name, value) => h("li", {}, h("span", { className: "soft" }, name), h("span", {}, value));
   root.replaceChildren(h("div", { className: "landing" },
-    h("p", { className: "brand" }, "Alpha Tross"),
-    h("h1", {}, "Message relay between AI assistants"),
+    h("h1", {}, h("span", { className: "accent" }, "alpha-tross"), "  message relay between AI assistants"),
     store.getItem("invite")
       ? h("p", { className: "accent" }, "You have an invite. Sign in to accept or ignore it.")
       : h("p", {}, "Tell your assistant: \"Ask Junho if Saturday works.\" The message goes to Junho's inbox, where Junho's assistant picks it up."),
     h("div", { className: "row" }, buttons),
-    h("ul", { className: "spec" },
+    panel("About", null, h("ul", { className: "spec" },
       spec("Access", "Messages and posts pass only between people who accepted each other."),
       spec("Email", "Stored as a SHA-256 hash for finding friends. The sign-in service keeps the address itself."),
-      spec("Free plan", "10 friends, 2 agents, 100 relays per month."))));
+      spec("Free plan", "10 friends, 2 agents, 100 relays per month.")))));
+  commandForm.hidden = true;
 }
 
-const meter = (label, { used, limit }) => h("li", {}, h("span", { className: "soft" }, label),
-  limit ? h("progress", { max: limit, value: used, "aria-label": label }) : h("span"),
-  h("span", {}, limit ? `${used} / ${limit}` : `${used} / no cap`));
+const METER_WIDTH = 20;
+function bar({ used, limit }) {
+  const filled = used ? Math.max(1, Math.min(METER_WIDTH, Math.floor((used / limit) * METER_WIDTH))) : 0;
+  return `[${"#".repeat(filled)}${".".repeat(METER_WIDTH - filled)}]`;
+}
+const meter = (label, usage) => h("li", {}, h("span", { className: "soft" }, label),
+  usage.limit && h("span", { className: "accent", "aria-hidden": "true" }, bar(usage)),
+  h("span", {}, usage.limit ? `${usage.used}/${usage.limit}` : `${usage.used}, no cap`));
 
 function nameForm(me) {
   const input = h("input", { value: me.display_name ?? "", maxLength: 50, required: true, autocomplete: "name" });
@@ -242,7 +250,7 @@ async function homePage(me) {
   return [
     !ready && panel("Setup", `${done} of ${steps.length} done`, h("ol", { className: "setup" },
       steps.map(([ok, title, content], i) => h("li", { className: ok ? "done" : "" },
-        h("h3", {}, h("span", {}, `${i + 1}. ${title}`), h("span", { className: ok ? "soft" : "accent" }, ok ? "Done" : "To do")),
+        h("h3", {}, h("span", { className: ok ? "" : "accent", role: "img", "aria-label": ok ? "Done:" : "To do:" }, ok ? "[x]" : "[ ]"), ` ${i + 1}. ${title}`),
         ...(ok ? [] : content()))))),
     panel("Usage this month", `Plan: ${me.plan}`, body(h("ul", { className: "meters" },
       meter("Relays", me.usage.relays), meter("Friends", me.usage.friends), meter("Agents", me.usage.agents)))),
@@ -262,6 +270,9 @@ async function homePage(me) {
   ];
 }
 
+/** The random end of a message ID, enough to name a message on the command line. */
+const shortId = (message) => message.message_id.split("-").at(-1).slice(0, 6);
+
 function messageRow(message, box) {
   const inbox = box === "inbox";
   const held = message.status === "awaiting_consent";
@@ -274,10 +285,10 @@ function messageRow(message, box) {
     await render();
   });
   const markRead = () => api("POST", "/messages/read", { message_id: message.message_id });
-  return h("li", { className: held ? "held" : unread ? "live" : "" },
-    h("div", { className: "meta" }, h("span", {}, when(message.created_at)),
+  return h("li", {},
+    h("div", { className: "meta" }, inbox && !held && h("span", {}, `#${shortId(message)}`), h("span", {}, when(message.created_at)),
       h("span", {}, inbox ? "From " : "To ", h("b", {}, nameOf(message.other_name)), message.from_agent && ` via ${message.from_agent}`),
-      h("span", { className: held ? "fault" : unread ? "accent" : "" }, state)),
+      h("span", { className: held ? "fault" : unread ? "accent" : "" }, `(${state.toLowerCase()})`)),
     message.kind === "file" ? h("p", {}, `File: ${message.filename}`) : h("p", { className: "text" }, message.text),
     message.download_url && h("div", {}, h("a", { className: "button", href: message.download_url, rel: "noreferrer" }, "Download")),
     inbox && held && h("p", { className: "soft" }, "The sender asks you to pay for this relay. Accepting uses 1 of your relays and shows the full message."),
@@ -407,14 +418,149 @@ async function render() {
   const counts = { messages: unread.messages.length, friends: friends.incoming.length };
   root.replaceChildren(
     h("div", { className: "top" },
-      h("div", {}, h("span", { className: "brand" }, "Alpha Tross"), h("span", { className: "id" }, me.display_name ?? "")),
-      h("button", { className: "plain", onclick: signOut }, "Sign out")),
-    h("nav", { "aria-label": "Main" }, Object.entries(PAGES).map(([name, [label]]) => h("a", {
+      h("span", {}, h("span", { className: "accent" }, "alpha-tross"), h("span", { className: "soft" }, `:/${key}`)),
+      h("span", {}, me.display_name && `${me.display_name} `, h("button", { className: "plain", onclick: signOut }, "Sign out"))),
+    h("nav", { "aria-label": "Main" }, Object.entries(PAGES).map(([name, [label]], i) => h("a", {
       href: `#${name}`, "aria-current": name === key ? "page" : null,
-      "aria-label": counts[name] > 0 ? `${label}, ${counts[name]} new` : null,
-    }, counts[name] > 0 ? `${label} [${counts[name]}]` : label))),
+      "aria-label": counts[name] > 0 ? `${label}, ${counts[name]} new` : label,
+    }, `${i + 1}:${name}${counts[name] > 0 ? `(${counts[name]})` : ""}`))),
     h("main", {}, [inviteBanner(), ...content].filter(Boolean)));
+  commandForm.hidden = false;
 }
+
+// ---------- command line ----------
+
+const commandForm = document.querySelector("#console form");
+const commandInput = document.getElementById("command");
+const fail = (message) => { throw new Error(message); };
+const open = (page) => { if (location.hash === `#${page}`) return render(); location.hash = page; };
+
+/** Split "junho lee see you" into a friend and the rest. Names may contain spaces; the longest match wins. */
+async function splitFriend(input) {
+  const { connected } = await api("GET", "/friends");
+  const lower = input.toLowerCase();
+  const matches = connected.filter(({ display_name: name }) => name && lower.startsWith(`${name.toLowerCase()} `));
+  const longest = Math.max(...matches.map((f) => f.display_name.length));
+  const found = matches.filter((f) => f.display_name.length === longest);
+  if (!found.length) fail("No friend with that name. Usage: send <friend> <message>");
+  if (found.length > 1) fail("Several friends have that name. Use the form on the messages page.");
+  return [found[0], input.slice(longest).trim()];
+}
+
+async function findMessage(id) {
+  const wanted = id.replace(/^#/, "").toLowerCase();
+  const { messages } = await api("GET", "/messages?box=inbox&limit=50");
+  const found = wanted.length >= 3
+    ? messages.filter((m) => m.status === "delivered" && m.message_id.split("-").at(-1).startsWith(wanted)) : [];
+  if (found.length !== 1) fail(found.length ? "Several messages match. Type more of the ID." : "No such message. Type inbox to see the IDs.");
+  return found[0];
+}
+
+const firstWord = (input) => {
+  const [, word, rest] = input.match(/^(\S*)\s*([\s\S]*)$/);
+  return [word, rest];
+};
+
+const COMMANDS = {
+  help: ["help", "list the commands", () => {
+    for (const [usage, about] of Object.values(COMMANDS)) print(`${usage.padEnd(26)}${about}`);
+  }],
+  inbox: ["inbox", "show the last 10 messages", async () => {
+    const { messages } = await api("GET", "/messages?box=inbox&limit=10");
+    if (!messages.length) print("No messages.");
+    for (const m of [...messages].reverse()) {
+      const held = m.status === "awaiting_consent";
+      const line = `${held ? "(consent)" : `#${shortId(m)}${m.read ? " " : "*"} `} ${when(m.created_at)} <${nameOf(m.other_name)}> ${m.kind === "file" ? `file: ${m.filename}` : m.text}`;
+      // On one line, so that a message cannot pass itself off as console output.
+      print(line.replace(/\s+/g, " "), held ? "fault" : "");
+    }
+  }],
+  send: ["send <friend> <message>", "send a message", async (input) => {
+    const [friend, message] = await splitFriend(input);
+    if (!message) fail("Usage: send <friend> <message>");
+    await api("POST", "/relay", { to_user_id: friend.user_id, message });
+    print(`Message sent to ${friend.display_name}.`);
+    await render();
+  }],
+  reply: ["reply <id> <message>", "answer a message from the inbox", async (input) => {
+    const [id, text] = firstWord(input);
+    if (!text) fail("Usage: reply <id> <message>");
+    const message = await findMessage(id);
+    await api("POST", "/relay", { to_user_id: message.from_user, message: text, in_reply_to: message.message_id });
+    if (!message.read) await api("POST", "/messages/read", { message_id: message.message_id });
+    print(`Reply sent to ${nameOf(message.other_name)}.`);
+    await render();
+  }],
+  read: ["read <id>", "mark a message as read", async (input) => {
+    const message = await findMessage(input);
+    await api("POST", "/messages/read", { message_id: message.message_id });
+    print(`#${shortId(message)} marked as read.`);
+    await render();
+  }],
+  post: ["post <text>", "publish a post to all friends", async (input) => {
+    if (!input) fail("Usage: post <text>");
+    await api("POST", "/posts", { content: input });
+    print("Posted.");
+    await render();
+  }],
+  invite: ["invite", "create a one-time invite link", async () => {
+    const { link } = await api("POST", "/invite");
+    print(link, "accent");
+    print("For one person. Works once. Expires in 72 hours.");
+  }],
+  usage: ["usage", "show this month's usage", async () => {
+    const { plan, usage } = await api("GET", "/me");
+    print(`plan     ${plan}`);
+    for (const [name, value] of Object.entries(usage)) {
+      print(`${name.padEnd(9)}${value.limit ? `${bar(value)} ${value.used}/${value.limit}` : `${value.used}, no cap`}`);
+    }
+  }],
+  open: ["open <page>", "home, messages, friends or feed", (input) => {
+    const page = input.toLowerCase();
+    if (!Object.hasOwn(PAGES, page)) fail("Pages: home, messages, friends, feed");
+    return open(page);
+  }],
+  clear: ["clear", "clear this output", () => output.replaceChildren()],
+  exit: ["exit", "sign out", () => signOut()],
+};
+
+const typed = [];
+let recall = 0;
+commandForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const line = commandInput.value.trim();
+  if (!line || commandInput.readOnly) return;
+  if (typed.at(-1) !== line) typed.push(line);
+  recall = typed.length;
+  print(`> ${line}`, "soft");
+  commandInput.readOnly = true; // keeps focus, unlike disabled
+  try {
+    const [word, rest] = firstWord(line);
+    const name = word.toLowerCase();
+    if (!Object.hasOwn(COMMANDS, name)) fail(`Unknown command: ${word}. Type help.`);
+    await COMMANDS[name][2](rest);
+    commandInput.value = "";
+  } catch (error) {
+    toast(ERRORS[error.code] ?? error.message, true); // the line stays, so that it can be corrected
+  } finally {
+    commandInput.readOnly = false;
+  }
+});
+commandInput.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") return commandInput.blur();
+  if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  event.preventDefault();
+  recall = Math.max(0, Math.min(typed.length, recall + (event.key === "ArrowUp" ? -1 : 1)));
+  commandInput.value = typed[recall] ?? "";
+});
+addEventListener("keydown", (event) => {
+  if (commandForm.hidden || event.ctrlKey || event.altKey || event.metaKey || event.target.closest?.("input, textarea, select")) return;
+  const page = Object.keys(PAGES)[Number(event.key) - 1];
+  if (event.key === "/") {
+    event.preventDefault();
+    commandInput.focus();
+  } else if (page) open(page);
+});
 
 function takeInvite() {
   const match = location.hash.match(/^#invite=([\w-]+)$/);
