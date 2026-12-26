@@ -10,6 +10,7 @@ Users talk to their AI assistant (e.g., "Ara, find my friend Hyunjin and send hi
 
 - **API Gateway + Lambda** (Python 3.12, `template.yaml`): REST endpoints for the web app, and `POST /mcp` for AI assistants. Both call the same functions.
 - **DynamoDB** for all data, **S3** for files (presigned URLs), **Cognito** for sign-in (email or Google)
+- **S3 + CloudFront** (`web/template.yaml`): static hosting for the web app at `https://alphatross.world`
 - `layers/common/python/`: shared rules. `api.py` (identity, validation, routing), `privacy_gate.py` (relationships), `plans.py` (limits), `messages.py` (delivery), `users.py`, `agent_family.py`, `db.py`
 - `handlers/`, `file_relay.py`: one module per feature. `handlers/mcp_server.py` lists the MCP tools.
 - `web/`: static web app without a build step. `web/config.js` holds the public settings of the stack.
@@ -53,8 +54,10 @@ The local server simulates AWS in memory and replaces sign-in with two test peop
 
 `sam build && sam deploy`, with the parameters described in `template.yaml`. Then copy the outputs to `web/config.js`.
 
-The stack that is running now was deployed from code that is not in this repository. Compare the two before deploying from here.
+The live backend is in `us-east-2`. Cognito web callbacks include `https://alphatross.world/`, `https://www.alphatross.world/`, and the CloudFront URL. API CORS allows those origins.
+
+Host the `web/` files with the CloudFormation stack in `web/template.yaml` (private S3 bucket, CloudFront Origin Access Control, and the `alphatross.world` / `www.alphatross.world` aliases).
 
 ## Status
 
-Prototype. Not built yet: public profile search, payments and plan changes, file upload in the web app, web hosting.
+Prototype. Not built yet: public profile search, payments and plan changes, file upload in the web app.

@@ -11,7 +11,7 @@ Parameters:
     Type: String
     Default: http://localhost:3000
     AllowedPattern: 'https?://[^/]+'
-    Description: Origin of the web app, without a trailing slash. Used for CORS, invite links and sign-in callbacks.
+    Description: Origin of the web app, without a trailing slash. Used for invite links.
   PublicApiUrl:
     Type: String
     Default: https://p3chrkkdkc.execute-api.us-east-1.amazonaws.com/prod
@@ -23,6 +23,10 @@ Parameters:
     Type: CommaDelimitedList
     Default: https://claude.ai/api/mcp/auth_callback
     Description: OAuth callback URLs of the MCP clients that may connect
+  WebAuthUrls:
+    Type: CommaDelimitedList
+    Default: "https://alphatross.world/,https://www.alphatross.world/,https://dl3vdueyrhs6e.cloudfront.net/"
+    Description: Cognito web callback and logout URLs, including the custom domain, www, and the CloudFront URL.
   GoogleClientId:
     Type: String
     Default: ''
@@ -165,7 +169,7 @@ Resources:
       LambdaConfig:
         PreSignUp: !GetAtt PreSignUpFunction.Arn
 
-  UserPoolDomain:
+  AlphaTrossUserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
       Domain: !Ref CognitoDomainPrefix
@@ -196,8 +200,8 @@ Resources:
       AllowedOAuthFlowsUserPoolClient: true
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, email, profile]
-      CallbackURLs: [!Sub "${WebBaseUrl}/"]
-      LogoutURLs: [!Sub "${WebBaseUrl}/"]
+      CallbackURLs: !Ref WebAuthUrls
+      LogoutURLs: !Ref WebAuthUrls
       SupportedIdentityProviders:
         - COGNITO
         - !If [HasGoogleOAuth, !Ref GoogleIdentityProvider, !Ref AWS::NoValue]
@@ -224,7 +228,7 @@ Resources:
     Properties:
       StageName: prod
       Cors:
-        AllowOrigin: !Sub "'${WebBaseUrl}'"
+        AllowOrigin: "'*'"
         AllowHeaders: "'Authorization,Content-Type'"
         AllowMethods: "'GET,POST,PUT,OPTIONS'"
       Auth:
@@ -238,17 +242,17 @@ Resources:
           StatusCode: 401
           ResponseParameters:
             Headers:
-              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
+              Access-Control-Allow-Origin: "'*'"
               # Tells MCP clients where to find the OAuth settings.
               WWW-Authenticate: !Sub "'Bearer resource_metadata=\"${PublicApiUrl}/.well-known/oauth-protected-resource\"'"
         DEFAULT_4XX:
           ResponseParameters:
             Headers:
-              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
+              Access-Control-Allow-Origin: "'*'"
         DEFAULT_5XX:
           ResponseParameters:
             Headers:
-              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
+              Access-Control-Allow-Origin: "'*'"
 
   DiscoverFunction:
     Type: AWS::Serverless::Function
