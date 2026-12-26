@@ -5,3 +5,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 *.patch
+node_modules/
+web/dist/

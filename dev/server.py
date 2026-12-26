@@ -16,9 +16,10 @@ import local_aws  # noqa: E402  (sets the environment before boto3 loads)
 from moto import mock_aws  # noqa: E402
 
 PORT = 3000
+WEB = local_aws.ROOT / "web/dist"
 PEOPLE = {"minji": "Minji", "junho": "Junho"}
 CONFIG = {
-    "apiUrl": f"http://localhost:{PORT}/api",
+    "apiUrl": "/api",
     "mcpUrl": f"http://localhost:{PORT}/api/mcp",
     "mcpClientId": "local-dev",
     "devUsers": PEOPLE,
@@ -35,7 +36,7 @@ def claims_from(header: str | None) -> dict | None:
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(local_aws.ROOT / "web"), **kwargs)
+        super().__init__(*args, directory=str(WEB), **kwargs)
 
     def _send(self, status, headers, body: bytes):
         self.send_response(status)
@@ -72,6 +73,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if not (WEB / "index.html").exists():
+        sys.exit("Build the web app first: cd web && npm install && npm run build")
     with mock_aws():
         local_aws.create_storage()
         print(f"Alpha Tross: http://localhost:{PORT}", flush=True)

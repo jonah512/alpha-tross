@@ -29,7 +29,8 @@ TARGET = _about("The other person's user_id, from list_friends or discover")
 SIDE = {"type": "string", "enum": ["self", "other"]}
 AGENTS = {
     "from_agent": _about("Name of your own registered agent that is sending"),
-    "to_agent": _about("Name of the friend's agent, if a particular one is meant"),
+    "to_agent": _about("Name of the recipient's agent, if a particular one is meant: "
+                       "see agents in list_friends, or list_agents for the user's own"),
 }
 
 
@@ -48,7 +49,7 @@ TOOLS = {
             "type": "object", "properties": {"email": STR, "phone": _about("International format, e.g. +1416...")},
         }},
     }, ("contacts",), True),
-    "list_friends": _tool(friends.list_friends, "List friends, friend requests and blocked people.", read_only=True),
+    "list_friends": _tool(friends.list_friends, "List friends with their agents, friend requests and blocked people.", read_only=True),
     "request_friend": _tool(friends.request_friend, "Send a friend request.",
                             {"target_user_id": TARGET}, ("target_user_id",)),
     "respond_friend_request": _tool(friends.respond_friend_request, "Accept or decline a friend request.",
@@ -59,8 +60,11 @@ TOOLS = {
                         {"token": STR}, ("token",)),
     "relay": _tool(relay.relay, "Send a message to a friend. It waits in their inbox until their assistant "
                    "or the web app reads it.", {
-                       "to_user_id": TARGET, "message": {"type": "string", "maxLength": 4000}, **AGENTS,
-                       "in_reply_to": _about("message_id being answered"),
+                       "to_user_id": _about("The friend's user_id, from list_friends. To reach one of the user's own "
+                                            "agents, the user's own user_id from get_profile, with to_agent"),
+                       "message": {"type": "string", "maxLength": 4000}, **AGENTS,
+                       "in_reply_to": _about("message_id being answered. The answer goes to the agent that sent it, "
+                                             "unless to_agent is given"),
                        "quota_share": _about("Ask the friend to pay for this relay; held until they accept", BOOL),
                    }, ("to_user_id", "message")),
     "get_inbox": _tool(relay.get_messages, "Read received or sent messages, newest first.", {

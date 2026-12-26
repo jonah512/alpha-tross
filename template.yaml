@@ -44,6 +44,8 @@ Globals:
   Function:
     Timeout: 30
     Runtime: python3.12
+    # CPU grows with memory. At the default 128 MB, loading boto3 alone makes a cold start slow.
+    MemorySize: 1024
     Environment:
       Variables:
         S3_BUCKET: !Ref S3BucketName
@@ -231,6 +233,8 @@ Resources:
         AllowOrigin: "'*'"
         AllowHeaders: "'Authorization,Content-Type'"
         AllowMethods: "'GET,POST,PUT,OPTIONS'"
+        # Browsers ask again before every request without this. Two hours is Chrome's maximum.
+        MaxAge: "'7200'"
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
         AddDefaultAuthorizerToCorsPreflight: false
@@ -268,6 +272,21 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /discover
             Method: POST
+
+  OverviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: overview.handler
+      Role: !GetAtt LambdaRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Overview:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /overview
+            Method: GET
 
   ProfileFunction:
     Type: AWS::Serverless::Function
@@ -436,12 +455,74 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /agents/remove
             Method: POST
+        AgentWebhook:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /agents/webhook
+            Method: POST
         CheckPath:
           Type: Api
           Properties:
             RestApiId: !Ref AlphaTrossApi
             Path: /agents/path
             Method: POST
+
+  # Tells an agent with a webhook that a message for it arrived.
+  NotifyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: Notify
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                Resource: !GetAtt MessagesTable.StreamArn
+              - Effect: Allow
+                Action: dynamodb:ListStreams
+                Resource: '*'
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AgentsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt QuotaTable.Arn
+
+  NotifyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: notify.handler
+      Role: !GetAtt NotifyRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Messages:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt MessagesTable.StreamArn
+            StartingPosition: LATEST
+            # One at a time: a retry must not repeat events that already went out.
+            BatchSize: 1
+            ParallelizationFactor: 10
+            MaximumRetryAttempts: 2
+            MaximumRecordAgeInSeconds: 300
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT","MODIFY"],"dynamodb":{"NewImage":{"to_agent":{"S":[{"exists":true}]},"status":{"S":["delivered"]}}}}'
 
   FileRelayFunction:
     Type: AWS::Serverless::Function
@@ -670,6 +751,8 @@ Resources:
     Properties:
       TableName: alpha-tross-messages
       BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
       AttributeDefinitions:
         - AttributeName: to_user
           AttributeType: S

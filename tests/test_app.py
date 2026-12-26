@@ -18,7 +18,7 @@ def aws():
         import file_relay
         import relay
         from handlers import relay as packaged_relay
-        for cached in (db.resource, file_relay._s3, relay._s3, packaged_relay._s3):
+        for cached in (db.resource, db._pool, file_relay._s3, relay._s3, packaged_relay._s3):
             cached.cache_clear()
         local_aws.create_storage()
         yield
@@ -219,6 +219,155 @@ def test_quota_share_waits_for_consent_and_charges_the_recipient(ann, bob):
     assert len(bob.inbox()) == 1
 
 
+def test_message_to_a_friends_agent(ann, bob):
+    connect(ann, bob)
+    bob.post("/agents", agent_name="Kevin", provider="grok")
+    ann.post("/agents", agent_name="Clark", provider="claude")
+    assert ann.get("/friends")["connected"][0]["agents"] == ["Kevin"]
+    ann.post("/relay", to_user_id=bob.id, from_agent="Clark", to_agent="Kevin", message="hi")
+    [message] = bob.get("/messages")["messages"]
+    assert message["to_agent"] == "Kevin"
+
+    def answer(**extra):
+        bob.post("/relay", to_user_id=ann.id, message="yes", in_reply_to=message["message_id"], **extra)
+        return ann.get("/messages")["messages"][0].get("to_agent")
+
+    assert answer() == "Clark"
+    ann.post("/agents", agent_name="Finn", provider="claude")
+    assert answer(to_agent="Finn") == "Finn"
+    ann.post("/agents/remove", agent_name="Clark")
+    assert answer() is None
+
+
+def stream_record(old, new):
+    from boto3.dynamodb.types import TypeSerializer
+    image = lambda item: {k: TypeSerializer().serialize(v) for k, v in item.items()}  # noqa: E731
+    return {"eventName": "MODIFY" if old else "INSERT",
+            "dynamodb": {"NewImage": image(new), **({"OldImage": image(old)} if old else {})}}
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """Runs notify.py on messages, and records what it would send."""
+    import db
+    import notify
+
+    class Events(list):
+        status = 200
+
+        def feed(self, message_id, to, old=None):
+            item = db.get_table(db.MESSAGES_TABLE).get_item(Key={"to_user": to.id, "message_id": message_id})["Item"]
+            notify.handler({"Records": [stream_record(old and {**item, **old}, item)]}, None)
+
+    sent = Events()
+    monkeypatch.setattr(notify, "_post", lambda url, key, body: sent.append((url, key, body)) or sent.status)
+    return sent
+
+
+HOOK = {"url": "https://hooks.example/k", "key": "s3cret"}
+
+
+def test_webhook_event_for_a_named_agent(ann, bob, events):
+    import notify
+    connect(ann, bob)
+    bob.post("/agents", agent_name="Kevin", provider="grok")
+    send = lambda **extra: ann.post("/relay", to_user_id=bob.id, message="secret text", **extra)["message_id"]  # noqa: E731
+    events.feed(send(to_agent="Kevin"), bob)
+    assert events == []  # no webhook yet
+
+    bob.post("/agents/webhook", agent_name="Kevin", **HOOK)
+    bob.post("/agents", agent_name="Kevin", provider="grok")  # registering again keeps it
+    [agent] = bob.get("/agents")["agents"]
+    assert agent["webhook"] is True and "s3cret" not in json.dumps(agent)
+    events.feed(send(), bob)
+    assert events == []  # for the person, not an agent
+
+    message_id = send(to_agent="Kevin")
+    events.feed(message_id, bob)
+    body = {"event": "message.delivered", "message_id": message_id, "to_agent": "Kevin"}
+    assert events == [(HOOK["url"], HOOK["key"], body)]
+    events.feed(message_id, bob, old={"read": False})  # marked as read
+    assert len(events) == 1
+
+    events.status = 503
+    with pytest.raises(notify.RetryLater):
+        events.feed(message_id, bob)
+    events.status = 401
+    events.feed(message_id, bob)  # a retry would not help
+
+    bob.post("/agents/webhook", agent_name="Kevin")
+    assert bob.get("/agents")["agents"][0]["webhook"] is False
+
+
+def test_webhook_waits_for_consent(ann, bob, events):
+    connect(ann, bob)
+    bob.post("/agents", agent_name="Kevin", provider="grok")
+    bob.post("/agents/webhook", agent_name="Kevin", **HOOK)
+    held = ann.post("/relay", to_user_id=bob.id, to_agent="Kevin", message="x", quota_share=True)["message_id"]
+    events.feed(held, bob)
+    assert events == []
+    bob.post("/messages/consent", message_id=held, accept=True)
+    events.feed(held, bob, old={"status": "awaiting_consent"})
+    assert len(events) == 1
+
+
+def test_webhook_loops_stop(ann, events, monkeypatch):
+    import notify
+    for name in ("A", "B"):
+        ann.post("/agents", agent_name=name, provider="grok")
+        ann.post("/agents/webhook", agent_name=name, **HOOK)
+    message_id = ann.post("/relay", to_user_id=ann.id, from_agent="A", to_agent="A", message="x")["message_id"]
+    events.feed(message_id, ann)
+    assert events == []  # an agent does not wake itself
+
+    message_id, writer = None, "A"
+    for _ in range(10):
+        extra = {"in_reply_to": message_id} if message_id else {"to_agent": "B"}
+        message_id = ann.post("/relay", to_user_id=ann.id, from_agent=writer, message="x", **extra)["message_id"]
+        events.feed(message_id, ann)
+        writer = "B" if writer == "A" else "A"
+    assert len(events) == notify.MAX_HOPS
+
+    events.clear()
+    monkeypatch.setattr(notify, "MAX_PER_HOUR", 5)
+    for _ in range(8):
+        message_id = ann.post("/relay", to_user_id=ann.id, from_agent="A", to_agent="B", message="x")["message_id"]
+        events.feed(message_id, ann)
+    assert len(events) == 5 - notify.MAX_HOPS // 2
+
+
+@pytest.mark.parametrize("url", ["http://hooks.example/", "https://hooks.example:8443/", "https://u@hooks.example/",
+                                 "https:///x", "https://hooks.example/a b", "https://[bad/"])
+def test_webhook_address_rules(ann, url):
+    ann.post("/agents", agent_name="A", provider="grok")
+    assert ann.post("/agents/webhook", 400, agent_name="A", url=url, key="k")["error"] == "invalid_webhook"
+
+
+def test_webhook_needs_an_agent_and_a_key(ann):
+    assert ann.post("/agents/webhook", 404, agent_name="Ghost", **HOOK)["error"] == "agent_not_found"
+    ann.post("/agents", agent_name="A", provider="grok")
+    ann.post("/agents/webhook", 400, agent_name="A", url=HOOK["url"])
+
+
+@pytest.mark.parametrize("address, allowed", [
+    ("93.184.216.34", True), ("127.0.0.1", False), ("10.0.0.5", False), ("169.254.169.254", False), ("::1", False),
+])
+def test_webhook_never_reaches_private_networks(monkeypatch, address, allowed):
+    import notify
+    monkeypatch.setattr(notify.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (address, 443))])
+    if allowed:
+        assert notify._public_address("hooks.example") == address
+    else:
+        with pytest.raises(ValueError):
+            notify._public_address("hooks.example")
+
+
+def test_agents_stay_hidden_until_connected(ann, bob):
+    bob.post("/agents", agent_name="Kevin", provider="grok")
+    bob.post("/friends/request", target_user_id=ann.id)
+    assert "agents" not in ann.get("/friends")["incoming"][0]
+
+
 def test_agents(ann):
     ann.post("/agents", agent_name="A", provider="claude")
     ann.post("/agents", agent_name="B", provider="ChatGPT")
@@ -345,8 +494,18 @@ def test_google_links_only_when_both_sides_are_verified():
 
 # --- web app ---
 
+def test_overview_matches_the_single_endpoints(ann, bob):
+    connect(ann, bob)
+    ann.post("/agents", agent_name="A", provider="claude")
+    for _ in range(3):
+        bob.post("/relay", to_user_id=ann.id, message="x")
+    ann.post("/messages/read", message_id=ann.inbox()[0]["message_id"])
+    assert ann.get("/overview") == {
+        "me": ann.get("/me"), "friends": ann.get("/friends"), "agents": ann.get("/agents")["agents"], "unread": 2}
+
+
 def test_web_app_calls_only_existing_routes():
-    script = (local_aws.ROOT / "web/app.js").read_text(encoding="utf-8")
+    script = "\n".join(f.read_text(encoding="utf-8") for f in (local_aws.ROOT / "web/src").rglob("*.js*"))
     calls = re.findall(r'api\("(\w+)", ["`]([^"`?]+)', script)
     assert len(calls) > 10
     for method, path in calls:

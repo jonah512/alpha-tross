@@ -1,7 +1,7 @@
 """Message delivery.
 
-AI assistants cannot be called from outside, so a relay is stored in the recipient's inbox
-and their assistant (or the web app) collects it.
+A relay is stored in the recipient's inbox, and their assistant (or the web app) collects it.
+If it names an agent with a webhook, handlers/notify.py then tells that agent.
 """
 import secrets
 

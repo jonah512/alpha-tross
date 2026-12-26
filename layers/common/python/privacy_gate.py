@@ -8,13 +8,11 @@ Each pair has up to two rows, one per direction. Row (A, B) is A's side.
 """
 from boto3.dynamodb.conditions import Attr, Key
 
-from db import RELATIONSHIPS_TABLE, get_table, now_iso, query, transact
+from db import RELATIONSHIPS_TABLE, get_item, get_table, now_iso, query, transact
 
 
 def get_row(from_user: str, to_user: str) -> dict | None:
-    return get_table(RELATIONSHIPS_TABLE).get_item(
-        Key={"from_user": from_user, "to_user": to_user}, ConsistentRead=True
-    ).get("Item")
+    return get_item(RELATIONSHIPS_TABLE, {"from_user": from_user, "to_user": to_user}, ConsistentRead=True)
 
 
 def status_for(user_id: str, other: str) -> str:

@@ -1,5 +1,7 @@
 """Agent family rules: which agent may speak to which."""
-from db import AGENTS_TABLE, get_table
+from boto3.dynamodb.conditions import Key
+
+from db import AGENTS_TABLE, get_table, query
 
 
 def side_rule(from_side: str, to_side: str) -> dict:
@@ -13,6 +15,10 @@ def side_rule(from_side: str, to_side: str) -> dict:
 
 def is_registered(user_id: str, agent_name: str) -> bool:
     return "Item" in get_table(AGENTS_TABLE).get_item(Key={"user_id": user_id, "agent_name": agent_name})
+
+
+def agent_names(user_id: str) -> list[str]:
+    return [a["agent_name"] for a in query(AGENTS_TABLE, KeyConditionExpression=Key("user_id").eq(user_id))]
 
 
 def validate_relay_path(from_user: str, from_agent: str | None, to_user: str, to_agent: str | None) -> dict:

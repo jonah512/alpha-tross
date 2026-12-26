@@ -1,6 +1,8 @@
 """Friend requests, the friend list and blocking."""
 import privacy_gate as gate
+from agent_family import agent_names
 from api import ApiError, flag, router, text
+from db import each
 from plans import limits
 from users import display_name, get_user
 
@@ -18,8 +20,7 @@ def _check_room(user_id: str, code: str) -> None:
 
 
 def list_friends(user_id: str, params: dict) -> dict:
-    out = {"connected": [], "incoming": [], "outgoing": [], "blocked": []}
-    for row in gate.relationships(user_id):
+    def entry_of(row: dict) -> tuple[str, dict]:
         other, status = row["to_user"], row["status"]
         entry = {"user_id": other, "since": row["updated_at"]}
         if status == "pending":
@@ -27,10 +28,15 @@ def list_friends(user_id: str, params: dict) -> dict:
             # Someone who sends a request shows their name; the person asked does not, yet.
             if incoming:
                 entry["display_name"] = display_name(other)
-            out["incoming" if incoming else "outgoing"].append(entry)
-        else:
-            entry["display_name"] = display_name(other)
-            out[status].append(entry)
+            return "incoming" if incoming else "outgoing", entry
+        entry["display_name"] = display_name(other)
+        if status == "connected":
+            entry["agents"] = agent_names(other)  # so that a message can name one of them
+        return status, entry
+
+    out = {"connected": [], "incoming": [], "outgoing": [], "blocked": []}
+    for group, entry in each(entry_of, gate.relationships(user_id)):
+        out[group].append(entry)
     return out
 
 
