@@ -17,27 +17,28 @@ function h(tag, props = {}, ...children) {
 }
 
 let toastTimer;
-function toast(message) {
+function toast(message, fault = false) {
   const el = document.getElementById("toast");
   el.textContent = message;
+  el.className = fault ? "fault" : "";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.textContent = ""; }, 5000);
 }
 
 const ERRORS = {
-  relationship_not_connected: "서로 친구로 연결된 사이에만 보낼 수 있어요.",
-  request_not_allowed: "이 분과는 연결할 수 없어요.",
-  request_not_found: "요청이 이미 처리되었거나 취소되었어요.",
-  unblock_first: "차단한 사람이에요. 먼저 차단을 풀어 주세요.",
-  friend_limit_reached: "현재 요금제의 친구 수 한도에 도달했어요.",
-  other_friend_limit_reached: "상대방의 친구 수 한도가 가득 찼어요.",
-  agent_limit_reached: "현재 요금제의 에이전트 수 한도에 도달했어요.",
-  relay_limit_reached: "이번 달 메시지 한도를 모두 사용했어요.",
-  invite_not_found: "이미 사용했거나 없는 초대 링크예요.",
-  invite_expired: "초대 링크가 만료되었어요. 새 링크를 부탁해 보세요.",
-  own_invite: "내가 만든 초대 링크예요. 친구에게 보내 주세요.",
-  invite_for_someone_else: "다른 이메일 주소로 보낸 초대예요.",
-  invalid_parameter: "입력한 내용을 다시 확인해 주세요.",
+  relationship_not_connected: "You are not connected with this person.",
+  request_not_allowed: "You cannot connect with this person.",
+  request_not_found: "The request was already answered or cancelled.",
+  unblock_first: "You blocked this person. Unblock them first.",
+  friend_limit_reached: "Your plan's friend limit is reached.",
+  other_friend_limit_reached: "The other person's friend limit is reached.",
+  agent_limit_reached: "Your plan's agent limit is reached.",
+  relay_limit_reached: "This month's relay limit is reached.",
+  invite_not_found: "This invite does not exist or was already used.",
+  invite_expired: "This invite has expired. Ask for a new link.",
+  own_invite: "This is your own invite. Send it to a friend.",
+  invite_for_someone_else: "This invite is for another email address.",
+  invalid_parameter: "Check what you entered.",
 };
 
 /** Run an action from a button or form: block double clicks, and show errors. */
@@ -50,16 +51,17 @@ function action(fn) {
     try {
       await fn(target);
     } catch (error) {
-      toast(ERRORS[error.code] ?? error.message);
+      toast(ERRORS[error.code] ?? error.message, true);
     } finally {
       button.disabled = false;
     }
   };
 }
 
-const when = (iso) => new Date(iso).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
-const nameOf = (name) => name || "이름 없는 사용자";
-const field = (label, input) => h("label", {}, label, input);
+/** Local time as 2026-12-25 21:30, the way the Swedish locale writes it. */
+const when = (iso) => new Date(iso).toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" });
+const nameOf = (name) => name || "Unnamed user";
+const field = (label, input) => h("label", {}, h("span", {}, label), input);
 
 function copyBox(value, label) {
   const input = h("input", { value, readOnly: true, "aria-label": label, onfocus: (e) => e.target.select() });
@@ -68,13 +70,13 @@ function copyBox(value, label) {
     onclick: action(async () => {
       try {
         await navigator.clipboard.writeText(value);
-        toast("복사했어요.");
+        toast("Copied.");
       } catch {
         input.select();
-        toast("복사하지 못했어요. 선택된 글자를 직접 복사해 주세요.");
+        toast("Copy failed. The text is selected; copy it by hand.");
       }
     }),
-  }, "복사"));
+  }, "Copy"));
 }
 
 // ---------- sign-in (Cognito hosted page, authorization code + PKCE) ----------
@@ -119,7 +121,7 @@ async function handleCallback() {
   history.replaceState(null, "", "/");
   const saved = JSON.parse(store.getItem("pkce") ?? "null");
   store.removeItem("pkce");
-  if (!saved || saved.state !== query.get("state")) return toast("로그인을 다시 시도해 주세요.");
+  if (!saved || saved.state !== query.get("state")) return toast("Please sign in again.", true);
 
   if (query.has("error")) {
     // Cognito fails the very first Google sign-in after linking accounts; the second one works.
@@ -128,13 +130,13 @@ async function handleCallback() {
       await signIn();
       return new Promise(() => {}); // the browser is leaving this page
     }
-    return toast("로그인하지 못했어요. 다시 시도해 주세요.");
+    return toast("Sign-in failed. Try again.", true);
   }
   store.removeItem("retried");
   const ok = await fetchTokens({
     grant_type: "authorization_code", code: query.get("code"), redirect_uri: redirectUri, code_verifier: saved.verifier,
   });
-  if (!ok) toast("로그인하지 못했어요. 다시 시도해 주세요.");
+  if (!ok) toast("Sign-in failed. Try again.", true);
 }
 
 let refreshing;
@@ -143,7 +145,7 @@ async function api(method, path, body, retry = true) {
     method,
     headers: { Authorization: `Bearer ${store.getItem("idToken")}`, ...(body && { "Content-Type": "application/json" }) },
     body: body && JSON.stringify(body),
-  }).catch(() => { throw new Error("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."); });
+  }).catch(() => { throw new Error("Cannot reach the server. Try again shortly."); });
   if (response.status === 401) {
     const token = store.getItem("refreshToken");
     if (retry && token) {
@@ -153,143 +155,143 @@ async function api(method, path, body, retry = true) {
     store.removeItem("idToken");
     store.removeItem("refreshToken");
     landing();
-    throw new Error("로그인이 만료되었어요. 다시 로그인해 주세요.");
+    throw new Error("Your session expired. Sign in again.");
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error("요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요."), { code: data.error });
+  if (!response.ok) throw Object.assign(new Error("The request failed. Try again shortly."), { code: data.error });
   return data;
 }
 
 // ---------- pages ----------
 
+const panel = (title, info, ...body) => h("section", { className: "panel" },
+  h("header", {}, h("h2", {}, title), info && h("span", { className: "soft" }, info)), ...body);
+const body = (...children) => h("div", { className: "body" }, ...children);
+
 function landing() {
   const buttons = config.devUsers
     ? Object.entries(config.devUsers).map(([id, name]) => h("button", {
       className: "primary", onclick: () => { store.setItem("idToken", `dev:${id}`); start(); },
-    }, `${name}(으)로 시작 (개발용)`))
-    : h("button", { className: "primary", onclick: action(signIn) }, "로그인 / 가입하기");
+    }, `Sign in as ${name} (dev)`))
+    : h("button", { className: "primary", onclick: action(signIn) }, "Sign in / Register");
+  const spec = (name, value) => h("li", {}, h("span", { className: "soft" }, name), h("span", {}, value));
   root.replaceChildren(h("div", { className: "landing" },
     h("p", { className: "brand" }, "Alpha Tross"),
-    h("h1", {}, "내 AI에게 말하면, 친구의 AI가 전해 줍니다"),
+    h("h1", {}, "Message relay between AI assistants"),
     store.getItem("invite")
-      ? h("p", {}, "친구가 보낸 초대가 있어요. 로그인하면 수락할지 물어볼게요.")
-      : h("p", {}, "평소 쓰는 AI에게 “준호에게 토요일에 시간 되는지 물어봐 줘”라고 말해 보세요. 메시지는 준호의 받은 메시지함에 도착하고, 준호의 AI가 읽어 줍니다."),
+      ? h("p", { className: "accent" }, "You have an invite. Sign in to accept or ignore it.")
+      : h("p", {}, "Tell your assistant: \"Ask Junho if Saturday works.\" The message goes to Junho's inbox, where Junho's assistant picks it up."),
     h("div", { className: "row" }, buttons),
-    h("ul", { className: "steps soft" },
-      h("li", {}, "서로 수락한 친구끼리만 메시지와 소식을 주고받아요."),
-      h("li", {}, "이메일 주소는 친구 찾기에 쓸 수 있도록 변환한 값으로만 서비스에 저장해요. 로그인 정보는 별도로 보관됩니다."),
-      h("li", {}, "무료로 친구 10명, 에이전트 2개, 한 달 메시지 100건까지 쓸 수 있어요."))));
+    h("ul", { className: "spec" },
+      spec("Access", "Messages and posts pass only between people who accepted each other."),
+      spec("Email", "Stored as a SHA-256 hash for finding friends. The sign-in service keeps the address itself."),
+      spec("Free plan", "10 friends, 2 agents, 100 relays per month."))));
 }
 
-const usageItem = (label, { used, limit }) => h("div", {},
-  h("p", { className: "soft" }, label),
-  h("strong", {}, String(used)), h("span", { className: "soft" }, limit ? ` / ${limit}` : " / 무제한"),
-  limit && h("progress", { max: limit, value: used, "aria-label": label }));
+const meter = (label, { used, limit }) => h("li", {}, h("span", { className: "soft" }, label),
+  limit ? h("progress", { max: limit, value: used, "aria-label": label }) : h("span"),
+  h("span", {}, limit ? `${used} / ${limit}` : `${used} / no cap`));
 
 function nameForm(me) {
   const input = h("input", { value: me.display_name ?? "", maxLength: 50, required: true, autocomplete: "name" });
   return h("form", { className: "row", onsubmit: action(async () => {
     await api("PUT", "/me", { display_name: input.value });
-    toast("이름을 저장했어요.");
+    toast("Name saved.");
     await render();
-  }) }, field("친구에게 보이는 이름", input), h("button", {}, "저장"));
+  }) }, field("Name shown to friends", input), h("button", {}, "Save"));
 }
 
 function inviteBox() {
-  const result = h("div");
-  return h("div", {}, h("button", { className: "primary", onclick: action(async () => {
+  const result = h("div", { className: "reply" });
+  return h("div", { className: "reply" }, h("button", { onclick: action(async () => {
     const { link } = await api("POST", "/invite");
-    result.replaceChildren(
-      h("p", { className: "soft" }, "이 링크를 친구 한 명에게만 보내세요. 한 번만 쓸 수 있고 72시간 뒤에 만료됩니다."),
-      copyBox(link, "초대 링크"));
-  }) }, "초대 링크 만들기"), result);
+    const box = copyBox(link, "Invite link");
+    box.style.width = "100%";
+    result.style.width = "100%";
+    result.replaceChildren(box, h("p", { className: "soft" }, "For one person. Works once. Expires in 72 hours."));
+  }) }, "Create invite link"), result);
 }
 
-const PROVIDERS = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", other: "기타" };
+const PROVIDERS = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", other: "Other" };
 
 function agentForm() {
-  const name = h("input", { maxLength: 40, required: true, placeholder: "예: 내 비서" });
+  const name = h("input", { maxLength: 40, required: true, placeholder: "e.g. Finn" });
   const provider = h("select", {}, Object.entries(PROVIDERS).map(([value, label]) => h("option", { value }, label)));
   return h("form", { className: "row", onsubmit: action(async () => {
     await api("POST", "/agents", { agent_name: name.value, provider: provider.value });
-    toast("에이전트를 등록했어요.");
+    toast("Agent registered.");
     await render();
-  }) }, field("에이전트 이름", name), field("서비스", provider), h("button", {}, "등록"));
+  }) }, field("Agent name", name), field("Provider", provider), h("button", {}, "Register"));
 }
 
 const connectGuide = () => [
-  h("p", { className: "soft" }, "AI 서비스의 커넥터(MCP 서버) 추가 화면에 아래 주소를 넣고, 같은 계정으로 로그인하세요."),
-  copyBox(config.mcpUrl, "MCP 서버 주소"),
-  config.mcpClientId && h("p", { className: "soft" }, "OAuth 클라이언트 ID를 물으면 이 값을 넣으세요. 비밀번호(Secret)는 비워 둡니다."),
-  config.mcpClientId && copyBox(config.mcpClientId, "OAuth 클라이언트 ID"),
+  h("p", { className: "soft" }, "In your AI service, add a connector (MCP server) with this address, then sign in with this same account."),
+  field("MCP server", copyBox(config.mcpUrl, "MCP server")),
+  config.mcpClientId && field("OAuth client ID (if asked; leave the secret empty)", copyBox(config.mcpClientId, "OAuth client ID")),
 ];
 
 async function homePage(me) {
   const { agents } = await api("GET", "/agents");
   const steps = [
-    [Boolean(me.display_name), "이름 정하기", [nameForm(me)]],
-    [agents.length > 0, "내 AI 연결하고 이름 붙이기", [...connectGuide(), agentForm()]],
-    [me.usage.friends.used > 0, "첫 친구 초대하기", [
-      h("p", { className: "soft" }, "친구가 링크를 열고 수락하면 바로 연결됩니다."), inviteBox()]],
+    [Boolean(me.display_name), "Set your name", () => [nameForm(me)]],
+    [agents.length > 0, "Connect and register your AI", () => [...connectGuide(), agentForm()]],
+    [me.usage.friends.used > 0, "Invite a friend", () => [inviteBox()]],
   ];
-  const ready = steps.every(([done]) => done);
+  const done = steps.filter(([ok]) => ok).length;
+  const ready = done === steps.length;
   return [
-    !ready && h("section", { className: "card" },
-      h("div", {}, h("h2", {}, me.display_name ? `${me.display_name}님, 환영합니다` : "환영합니다"),
-        h("p", { className: "soft" }, "세 가지만 하면 바로 쓸 수 있어요.")),
-      h("ol", { className: "setup" }, steps.map(([done, title, body], i) => h("li", { className: done ? "done" : "" },
-        h("span", { className: "mark", "aria-hidden": "true" }, done ? "✓" : String(i + 1)),
-        h("div", {}, h("h3", {}, done ? `${title} (완료)` : title), done ? null : body))))),
-    ready && h("section", { className: "card" }, h("h2", {}, "AI에게 이렇게 말해 보세요"),
-      h("ul", { className: "list" },
-        h("li", {}, "“Alpha Tross에 새 메시지 있어?”"),
-        h("li", {}, "“친구에게 토요일에 시간 되는지 물어봐 줘.”"),
-        h("li", {}, "“친구들 소식 요약해 줘.”"))),
-    h("section", { className: "card" }, h("h2", {}, "사용량"), h("div", { className: "usage" },
-      usageItem("이번 달 메시지", me.usage.relays), usageItem("친구", me.usage.friends), usageItem("에이전트", me.usage.agents))),
-    agents.length > 0 && h("section", { className: "card" }, h("h2", {}, "내 에이전트"),
-      h("ul", { className: "list" }, agents.map((agent) => h("li", {}, h("div", { className: "split" },
-        h("span", {}, agent.agent_name, " ", h("span", { className: "soft" }, PROVIDERS[agent.provider] ?? agent.provider)),
+    !ready && panel("Setup", `${done} of ${steps.length} done`, h("ol", { className: "setup" },
+      steps.map(([ok, title, content], i) => h("li", { className: ok ? "done" : "" },
+        h("h3", {}, h("span", {}, `${i + 1}. ${title}`), h("span", { className: ok ? "soft" : "accent" }, ok ? "Done" : "To do")),
+        ...(ok ? [] : content()))))),
+    panel("Usage this month", `Plan: ${me.plan}`, body(h("ul", { className: "meters" },
+      meter("Relays", me.usage.relays), meter("Friends", me.usage.friends), meter("Agents", me.usage.agents)))),
+    agents.length > 0 && panel("Agents", null,
+      h("ul", { className: "rows" }, agents.map((agent) => h("li", {},
+        h("span", {}, agent.agent_name, h("span", { className: "soft" }, `  ${PROVIDERS[agent.provider] ?? agent.provider}, since ${when(agent.registered_at)}`)),
         h("button", { className: "plain", onclick: action(async () => {
           await api("POST", "/agents/remove", { agent_name: agent.agent_name });
           await render();
-        }) }, "삭제"))))),
-      ready && agentForm(), ready && h("details", {}, h("summary", {}, "AI 연결 방법"), connectGuide())),
-    me.display_name && h("section", { className: "card" }, h("h2", {}, "프로필"), nameForm(me)),
+        }) }, "Remove")))),
+      ready && body(agentForm(), h("details", {}, h("summary", {}, "Connection settings"), h("div", { className: "body" }, connectGuide())))),
+    ready && panel("Things to tell your AI", null, h("ul", { className: "rows" },
+      h("li", {}, "\"Any new messages on Alpha Tross?\""),
+      h("li", {}, "\"Ask my friend if Saturday works.\""),
+      h("li", {}, "\"Summarize my friends' posts.\""))),
+    me.display_name && panel("Profile", `ID: ${me.user_id}`, body(nameForm(me))),
   ];
 }
 
-function messageCard(message, box) {
+function messageRow(message, box) {
   const inbox = box === "inbox";
   const held = message.status === "awaiting_consent";
-  const status = !inbox && { awaiting_consent: "상대방의 동의를 기다리는 중", declined: "상대방이 거절함" }[message.status];
-  const reply = h("textarea", { maxLength: 4000, required: true, "aria-label": "답장 내용" });
+  const unread = inbox && !held && !message.read;
+  const state = held ? "Awaiting consent" : message.status === "declined" ? "Declined"
+    : inbox ? (message.read ? "Read" : "Unread") : "Delivered";
+  const reply = h("textarea", { maxLength: 4000, required: true, "aria-label": "Reply" });
   const answer = (accept) => action(async () => {
     await api("POST", "/messages/consent", { message_id: message.message_id, accept });
     await render();
   });
-  return h("article", { className: `card${inbox && !held && !message.read ? " unread" : ""}` },
-    h("div", { className: "split" },
-      h("h3", {}, nameOf(message.other_name), message.from_agent && h("span", { className: "soft" }, ` · ${message.from_agent}`)),
-      h("span", { className: "soft" }, when(message.created_at))),
-    status && h("p", { className: "soft" }, status),
-    message.kind === "file" ? h("p", {}, `파일: ${message.filename}`) : h("p", { className: "text" }, message.text),
-    message.download_url && h("div", {}, h("a", { className: "button", href: message.download_url, rel: "noreferrer" }, "내려받기")),
-    inbox && held && h("p", { className: "soft" }, "내 이번 달 메시지 1건을 써서 받아 달라는 요청이에요. 수락하면 전체 내용을 볼 수 있어요."),
+  const markRead = () => api("POST", "/messages/read", { message_id: message.message_id });
+  return h("li", { className: held ? "held" : unread ? "live" : "" },
+    h("div", { className: "meta" }, h("span", {}, when(message.created_at)),
+      h("span", {}, inbox ? "From " : "To ", h("b", {}, nameOf(message.other_name)), message.from_agent && ` via ${message.from_agent}`),
+      h("span", { className: held ? "fault" : unread ? "accent" : "" }, state)),
+    message.kind === "file" ? h("p", {}, `File: ${message.filename}`) : h("p", { className: "text" }, message.text),
+    message.download_url && h("div", {}, h("a", { className: "button", href: message.download_url, rel: "noreferrer" }, "Download")),
+    inbox && held && h("p", { className: "soft" }, "The sender asks you to pay for this relay. Accepting uses 1 of your relays and shows the full message."),
     inbox && held && h("div", { className: "row" },
-      h("button", { className: "primary", onclick: answer(true) }, "1건 쓰고 받기"), h("button", { onclick: answer(false) }, "거절")),
-    inbox && !held && h("div", { className: "row" },
-      !message.read && h("button", { onclick: action(async () => {
-        await api("POST", "/messages/read", { message_id: message.message_id });
-        await render();
-      }) }, "읽음으로 표시")),
-    inbox && !held && h("details", {}, h("summary", {}, "답장하기"),
-      h("form", { onsubmit: action(async () => {
+      h("button", { className: "primary", onclick: answer(true) }, "Accept, use 1 relay"),
+      h("button", { className: "plain", onclick: answer(false) }, "Decline")),
+    unread && h("div", {}, h("button", { className: "plain", onclick: action(async () => { await markRead(); await render(); }) }, "Mark as read")),
+    inbox && !held && h("details", {}, h("summary", {}, "Reply"),
+      h("form", { className: "reply", onsubmit: action(async () => {
         await api("POST", "/relay", { to_user_id: message.from_user, message: reply.value, in_reply_to: message.message_id });
-        if (!message.read) await api("POST", "/messages/read", { message_id: message.message_id });
-        toast("답장을 보냈어요.");
+        if (!message.read) await markRead();
+        toast("Reply sent.");
         await render();
-      }) }, reply, h("button", { className: "primary" }, "보내기"))));
+      }) }, reply, h("button", { className: "primary" }, "Send reply"))));
 }
 
 async function messagesPage() {
@@ -298,61 +300,60 @@ async function messagesPage() {
   ]);
   const to = h("select", {}, friends.connected.map((f) => h("option", { value: f.user_id }, nameOf(f.display_name))));
   const text = h("textarea", { maxLength: 4000, required: true });
+  const log = (items, box) => h("ul", { className: "log" }, items.map((m) => messageRow(m, box)));
   return [
-    friends.connected.length > 0 && h("form", { className: "card", onsubmit: action(async () => {
-      await api("POST", "/relay", { to_user_id: to.value, message: text.value });
-      toast("메시지를 보냈어요.");
-      await render();
-    }) }, h("h2", {}, "메시지 보내기"), field("받는 친구", to), field("내용", text),
-    h("div", {}, h("button", { className: "primary" }, "보내기"))),
-    h("h2", {}, "받은 메시지"),
-    received.messages.length ? received.messages.map((m) => messageCard(m, "inbox"))
-      : h("p", { className: "soft" }, "아직 받은 메시지가 없어요. 친구가 보내면 여기와 내 AI에서 모두 볼 수 있어요."),
-    sent.messages.length > 0 && h("details", {}, h("summary", {}, `보낸 메시지 (최근 ${sent.messages.length}건)`),
-      sent.messages.map((m) => messageCard(m, "sent"))),
+    panel("Inbox", `${received.messages.length} shown`, received.messages.length ? log(received.messages, "inbox")
+      : body(h("p", { className: "soft" }, "No messages. New ones appear here and in your connected AI."))),
+    friends.connected.length > 0
+      ? panel("Send", null, h("form", { className: "body", onsubmit: action(async () => {
+        await api("POST", "/relay", { to_user_id: to.value, message: text.value });
+        toast("Message sent.");
+        await render();
+      }) }, field("To", to), field("Message", text), h("div", {}, h("button", { className: "primary" }, "Send"))))
+      : panel("Send", null, body(h("p", { className: "soft" }, "Add a friend first."))),
+    sent.messages.length > 0 && panel("Sent", `Last ${sent.messages.length}`, log(sent.messages, "sent")),
   ];
 }
 
 async function friendsPage() {
   const friends = await api("GET", "/friends");
-  const post = (path, body, message) => action(async () => {
-    await path(body);
+  const run = (request, params, message) => action(async () => {
+    await request(params);
     if (message) toast(message);
     await render();
   });
-  const respond = (body) => api("POST", "/friends/respond", body);
-  const remove = (body) => api("POST", "/friends/remove", body);
-  const block = (body) => api("POST", "/friends/block", body);
-  const unblock = (body) => api("POST", "/friends/unblock", body);
+  const respond = (params) => api("POST", "/friends/respond", params);
+  const remove = (params) => api("POST", "/friends/remove", params);
+  const block = (params) => api("POST", "/friends/block", params);
+  const unblock = (params) => api("POST", "/friends/unblock", params);
   const confirmFirst = (question, handler) => (event) => { if (confirm(question)) handler(event); };
-  const section = (title, items, row) => items.length > 0 && h("section", { className: "card" }, h("h2", {}, title),
-    h("ul", { className: "list" }, items.map((f) => h("li", {}, h("div", { className: "split" }, row(f, { target_user_id: f.user_id }))))));
+  const plain = (label, onclick) => h("button", { className: "plain", onclick }, label);
+  const list = (title, items, row) => items.length > 0 && panel(title, String(items.length), h("ul", { className: "rows" },
+    items.map((f) => h("li", {}, row(f, { target_user_id: f.user_id })))));
+  const who = (f) => h("span", {}, nameOf(f.display_name), h("span", { className: "soft" }, `  since ${when(f.since)}`));
+  const blockButton = (target) => plain("Block", confirmFirst("Block this person? Neither of you will see the other's messages or posts.", run(block, target)));
 
   const email = h("input", { type: "email", required: true, placeholder: "friend@example.com" });
   return [
-    section("받은 친구 요청", friends.incoming, (f, target) => [h("span", {}, nameOf(f.display_name)), h("div", { className: "row" },
-      h("button", { className: "primary", onclick: post(respond, { ...target, accept: true }, "친구가 되었어요.") }, "수락"),
-      h("button", { onclick: post(respond, { ...target, accept: false }) }, "거절"),
-      h("button", { className: "plain", onclick: confirmFirst("이 사람을 차단할까요?", post(block, target)) }, "차단"))]),
-    h("section", { className: "card" }, h("h2", {}, "친구 추가"),
+    list("Requests received", friends.incoming, (f, target) => [who(f), h("div", { className: "row" },
+      h("button", { className: "primary", onclick: run(respond, { ...target, accept: true }, "Connected.") }, "Accept"),
+      plain("Decline", run(respond, { ...target, accept: false })), blockButton(target))]),
+    list("Friends", friends.connected, (f, target) => [who(f), h("div", { className: "row" },
+      plain("Remove", confirmFirst("Remove this friend?", run(remove, target))), blockButton(target))]),
+    panel("Add friend", null, body(
       h("form", { className: "row", onsubmit: action(async () => {
         const { contacts: [found] } = await api("POST", "/discover", { contacts: [{ email: email.value }] });
-        if (found.status === "not_registered") return toast("아직 가입하지 않은 분이에요. 초대 링크를 보내 보세요.");
-        if (found.status === "self") return toast("내 이메일 주소예요.");
-        if (found.status === "connected") return toast("이미 친구예요.");
+        if (found.status === "not_registered") return toast("Not registered. Send an invite link instead.");
+        if (found.status === "self") return toast("That is your own address.");
+        if (found.status === "connected") return toast("Already connected.");
         const { status } = await api("POST", "/friends/request", { target_user_id: found.user_id });
-        toast(status === "connected" ? "친구가 되었어요." : "친구 요청을 보냈어요.");
+        toast(status === "connected" ? "Connected." : "Request sent.");
         await render();
-      }) }, field("이메일로 찾기", email), h("button", {}, "요청 보내기")),
-      h("p", { className: "soft" }, "아직 가입하지 않은 친구라면 링크로 초대하세요."), inviteBox()),
-    section("친구", friends.connected, (f, target) => [h("span", {}, nameOf(f.display_name)), h("div", {},
-      h("button", { className: "plain", onclick: confirmFirst("친구를 끊을까요?", post(remove, target)) }, "친구 끊기"),
-      h("button", { className: "plain", onclick: confirmFirst("차단하면 서로 메시지와 소식을 볼 수 없어요. 차단할까요?", post(block, target)) }, "차단"))]),
-    section("보낸 요청", friends.outgoing, (f, target) => [
-      h("span", { className: "soft" }, `${when(f.since)}에 보냄. 수락하면 이름이 보여요.`),
-      h("button", { className: "plain", onclick: post(remove, target) }, "취소")]),
-    section("차단한 사람", friends.blocked, (f, target) => [h("span", {}, nameOf(f.display_name)),
-      h("button", { onclick: post(unblock, target) }, "차단 풀기")]),
+      }) }, field("Find by email", email), h("button", {}, "Send request")),
+      h("p", { className: "soft" }, "Not registered yet? Send a link."), inviteBox())),
+    list("Requests sent", friends.outgoing, (f, target) => [
+      h("span", { className: "soft" }, `Sent ${when(f.since)}. The name appears once accepted.`), plain("Cancel", run(remove, target))]),
+    list("Blocked", friends.blocked, (f, target) => [who(f), plain("Unblock", run(unblock, target))]),
   ];
 }
 
@@ -360,15 +361,15 @@ async function feedPage() {
   const { posts } = await api("GET", "/feed?include_own=true&limit=50");
   const text = h("textarea", { maxLength: 2000, required: true });
   return [
-    h("form", { className: "card", onsubmit: action(async () => {
+    panel("New post", "Visible to all friends", h("form", { className: "body", onsubmit: action(async () => {
       await api("POST", "/posts", { content: text.value });
-      toast("소식을 올렸어요.");
+      toast("Posted.");
       await render();
-    }) }, field("친구들에게 전할 소식", text), h("div", {}, h("button", { className: "primary" }, "올리기"))),
-    posts.length ? posts.map((post) => h("article", { className: "card" },
-      h("div", { className: "split" }, h("h3", {}, nameOf(post.author_name)), h("span", { className: "soft" }, when(post.created_at))),
-      h("p", { className: "text" }, post.content)))
-      : h("p", { className: "soft" }, "아직 소식이 없어요. 첫 소식을 올려 보세요."),
+    }) }, field("Text", text), h("div", {}, h("button", { className: "primary" }, "Post")))),
+    panel("Feed", `${posts.length} shown`, posts.length ? h("ul", { className: "log" }, posts.map((post) => h("li", {},
+      h("div", { className: "meta" }, h("span", {}, when(post.created_at)), h("b", {}, nameOf(post.author_name))),
+      h("p", { className: "text" }, post.content))))
+      : body(h("p", { className: "soft" }, "No posts yet."))),
   ];
 }
 
@@ -376,23 +377,23 @@ async function feedPage() {
 function inviteBanner() {
   const token = store.getItem("invite");
   const close = () => { store.removeItem("invite"); return render(); };
-  return token && h("section", { className: "card unread" }, h("h2", {}, "친구 초대가 도착했어요"),
-    h("p", { className: "soft" }, "수락하면 초대한 사람과 메시지와 소식을 주고받을 수 있어요. 아는 사람이 보낸 링크일 때만 수락하세요."),
+  return token && panel("Invite received", null, body(
+    h("p", {}, "Accepting lets you and the sender exchange messages and posts. Accept only if you know who sent the link."),
     h("div", { className: "row" },
       h("button", { className: "primary", onclick: action(async () => {
         try {
           const { friend } = await api("POST", `/invite/${encodeURIComponent(token)}`);
-          toast(`${nameOf(friend.display_name)}님과 친구가 되었어요.`);
+          toast(`Connected with ${nameOf(friend.display_name)}.`);
         } catch (error) {
           if (ERRORS[error.code] && !error.code.endsWith("limit_reached")) await close();
           throw error;
         }
         await close();
-      }) }, "수락"),
-      h("button", { onclick: action(close) }, "나중에 / 무시")));
+      }) }, "Accept"),
+      h("button", { className: "plain", onclick: action(close) }, "Ignore"))));
 }
 
-const PAGES = { home: ["홈", homePage], messages: ["메시지", messagesPage], friends: ["친구", friendsPage], feed: ["소식", feedPage] };
+const PAGES = { home: ["Home", homePage], messages: ["Messages", messagesPage], friends: ["Friends", friendsPage], feed: ["Feed", feedPage] };
 
 let renderId = 0;
 async function render() {
@@ -403,14 +404,16 @@ async function render() {
   ]);
   const content = await PAGES[key][1](me);
   if (id !== renderId) return; // a newer page was opened meanwhile
-  const badges = { messages: unread.messages.length, friends: friends.incoming.length };
+  const counts = { messages: unread.messages.length, friends: friends.incoming.length };
   root.replaceChildren(
-    h("header", {}, h("div", { className: "bar" },
-      h("div", {}, h("span", { className: "brand" }, "Alpha Tross"), h("button", { className: "plain", onclick: signOut }, "로그아웃")),
-      h("nav", { "aria-label": "주 메뉴" }, Object.entries(PAGES).map(([name, [label]]) => h("a", {
-        href: `#${name}`, "aria-current": name === key ? "page" : null,
-      }, label, badges[name] > 0 && h("b", { "aria-label": `새 항목 ${badges[name]}개` }, String(badges[name]))))))),
-    h("main", {}, [inviteBanner(), ...content.flat()].filter(Boolean)));
+    h("div", { className: "top" },
+      h("div", {}, h("span", { className: "brand" }, "Alpha Tross"), h("span", { className: "id" }, me.display_name ?? "")),
+      h("button", { className: "plain", onclick: signOut }, "Sign out")),
+    h("nav", { "aria-label": "Main" }, Object.entries(PAGES).map(([name, [label]]) => h("a", {
+      href: `#${name}`, "aria-current": name === key ? "page" : null,
+      "aria-label": counts[name] > 0 ? `${label}, ${counts[name]} new` : null,
+    }, counts[name] > 0 ? `${label} [${counts[name]}]` : label))),
+    h("main", {}, [inviteBanner(), ...content].filter(Boolean)));
 }
 
 function takeInvite() {
@@ -425,10 +428,10 @@ async function start() {
   try {
     await render();
   } catch (error) {
-    toast(error.message);
+    toast(error.message, true);
     if (store.getItem("idToken")) {
-      root.replaceChildren(h("div", { className: "landing" }, h("p", {}, "화면을 불러오지 못했어요."),
-        h("div", { className: "row" }, h("button", { onclick: start }, "다시 시도"), h("button", { onclick: signOut }, "로그아웃"))));
+      root.replaceChildren(h("div", { className: "landing" }, h("p", {}, "This page could not be loaded."),
+        h("div", { className: "row" }, h("button", { onclick: start }, "Retry"), h("button", { onclick: signOut }, "Sign out"))));
     }
   }
 }
