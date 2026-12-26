@@ -17,6 +17,8 @@ const ERRORS = {
   invite_expired: "This invite has expired. Ask for a new link.",
   own_invite: "This is your own invite. Send it to a friend.",
   invite_for_someone_else: "This invite is for another email address.",
+  post_not_found: "This post is no longer there.",
+  comment_not_found: "This comment is no longer there.",
   invalid_parameter: "Check what you entered.",
 };
 

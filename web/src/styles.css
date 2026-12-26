@@ -64,6 +64,10 @@ main { padding: 24px 12px 0; display: grid; gap: 26px; grid-template-columns: mi
 .log { padding-bottom: 8px; }
 .log > li { padding: 7px 2ch; display: grid; gap: 2px; grid-template-columns: minmax(0, 1fr); }
 .log > li + li { border-top: 1px dashed var(--line); }
+.actions { display: flex; flex-wrap: wrap; gap: 0 1ch; }
+.actions [aria-pressed=true] { color: var(--accent); }
+.comments { margin-left: 2ch; padding-left: 2ch; border-left: 1px solid var(--line); display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.comments .meta { align-items: center; }
 .pager { display: flex; align-items: center; gap: 2ch; padding: 0 2ch 10px; }
 .panel { scroll-margin-top: 1em; }
 .meta { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--soft); }

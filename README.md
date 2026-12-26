@@ -23,6 +23,8 @@ The caller is always the signed-in Cognito user. A `user_id` sent in a request i
 - Pending: no access. The person asked sees the requester's name; the requester sees no name until accepted.
 - Blocked: hard deny in both directions; the blocked person only sees "not connected"
 - Connected: messages, files and posts
+- Everyone who can read a post can like it, and read and write its comments. Commenters may therefore see the names of each other without being connected, but never when one blocked the other
+- Only the author changes or deletes a post. A comment is deleted by its writer or the author of the post
 - Phone/email are stored as SHA-256 hashes in DynamoDB, and only once Cognito has verified them. Cognito itself keeps the sign-in email.
 
 ## Sign-in on the Web

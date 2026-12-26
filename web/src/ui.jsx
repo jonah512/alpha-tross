@@ -23,9 +23,9 @@ function useAction(fn) {
   return [run, busy];
 }
 
-export function Button({ onAction, kind, children }) {
+export function Button({ onAction, kind, children, ...rest }) {
   const [run, busy] = useAction(onAction);
-  return <button type="button" className={kind} disabled={busy} onClick={run}>{children}</button>;
+  return <button type="button" className={kind} disabled={busy} onClick={run} {...rest}>{children}</button>;
 }
 
 const FormBusy = createContext(false);
