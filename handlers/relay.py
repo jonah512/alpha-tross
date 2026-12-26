@@ -1,73 +1,120 @@
-# Alpha Tross - Question Relay Handler
-# Cross-side relay with privacy gate and agent family validation.
+"""Relay messages between people's agents, and read them."""
+import os
+from functools import lru_cache
 
-import json
-from privacy_gate import check_access
-from agent_family import validate_relay_path
-from db import get_db
+import boto3
+from boto3.dynamodb.conditions import Attr, Key
+from botocore.config import Config
+
+from api import ApiError, flag, limit_of, router, text
+from db import MESSAGES_TABLE, get_table, now_iso, query, transact
+from messages import QUOTA_ERROR, deliver
+from plans import charge_relay
+from users import display_name
+
+DOWNLOAD_EXPIRY = 3600
 
 
-def handle_relay(event, context):
-    """Relay a question from the user's agent to a friend's AI agent.
-    Enforces: cross-side only, connected relationship, per-request consent for quota sharing."""
-    user_id = event["user_id"]
-    from_agent = event["from_agent"]
-    to_user_id = event["to_user_id"]
-    to_agent = event["to_agent"]
-    message = event["message"]
-    quota_share = event.get("quota_share", False)
+@lru_cache(maxsize=1)
+def _s3():
+    return boto3.client("s3", config=Config(signature_version="s3v4"))
 
-    # Agent family guard: cross-side only for relay
-    path_check = validate_relay_path(user_id, from_agent, to_user_id, to_agent)
-    if not path_check["allowed"]:
-        return {"statusCode": 403, "body": json.dumps({"error": path_check["reason"]})}
 
-    # Privacy gate: relationship must be connected
-    gate = check_access(user_id, to_user_id, "relay")
-    if not gate["allowed"]:
-        return {"statusCode": 403, "body": json.dumps({"error": gate["reason"]})}
+def relay(user_id: str, params: dict) -> dict:
+    to_user = text(params, "to_user_id", 128)
+    reply_to = text(params, "in_reply_to", 64, required=False)
+    if reply_to:
+        original = get_table(MESSAGES_TABLE).get_item(Key={"to_user": user_id, "message_id": reply_to}).get("Item")
+        if not original or original["from_user"] != to_user:
+            raise ApiError(404, "message_not_found", "The message being answered was not found")
+    return deliver(
+        user_id, to_user,
+        text(params, "from_agent", 40, required=False),
+        text(params, "to_agent", 40, required=False),
+        quota_share=flag(params, "quota_share"),
+        kind="text", text=text(params, "message", 4000), in_reply_to=reply_to,
+    )
 
-    db = get_db()
 
-    # Quota sharing requires per-request consent from the target user
-    if quota_share:
-        consent = db.quota_consents.find_one(
-            {"from_user": user_id, "to_user": to_user_id, "request_id": event.get("request_id")}
+def _view(item: dict, box: str) -> dict:
+    fields = ("message_id", "from_user", "to_user", "from_agent", "to_agent", "kind", "status",
+              "read", "created_at", "in_reply_to", "text", "filename", "content_type")
+    out = {k: item[k] for k in fields if k in item}
+    other = item["from_user"] if box == "inbox" else item["to_user"]
+    out["other_name"] = display_name(other)
+    if box == "inbox":
+        if item["status"] == "awaiting_consent":
+            out["text"] = item.get("text", "")[:100]
+        elif item["kind"] == "file":
+            # Signed on each read: a link signed by Lambda dies with its temporary credentials.
+            out["download_url"] = _s3().generate_presigned_url(
+                "get_object",
+                Params={
+                    "Bucket": os.environ["S3_BUCKET"], "Key": item["s3_key"],
+                    "ResponseContentDisposition": "attachment",
+                },
+                ExpiresIn=DOWNLOAD_EXPIRY,
+            )
+    return out
+
+
+def get_messages(user_id: str, params: dict) -> dict:
+    box = params.get("box", "inbox")
+    if box not in ("inbox", "sent"):
+        raise ApiError(400, "invalid_parameter", "box must be inbox or sent")
+    args = {"ScanIndexForward": False}
+    if box == "sent":
+        args.update(IndexName="FromUserIndex", KeyConditionExpression=Key("from_user").eq(user_id))
+    else:
+        args["KeyConditionExpression"] = Key("to_user").eq(user_id)
+        keep = Attr("status").ne("declined")
+        if flag(params, "unread_only"):
+            keep &= Attr("read").eq(False)
+        args["FilterExpression"] = keep
+    return {"messages": [_view(m, box) for m in query(MESSAGES_TABLE, limit=limit_of(params), **args)]}
+
+
+def mark_read(user_id: str, params: dict) -> dict:
+    table = get_table(MESSAGES_TABLE)
+    try:
+        table.update_item(
+            Key={"to_user": user_id, "message_id": text(params, "message_id", 64)},
+            UpdateExpression="SET #r = :true",
+            ConditionExpression="#s = :delivered",
+            ExpressionAttributeNames={"#r": "read", "#s": "status"},
+            ExpressionAttributeValues={":true": True, ":delivered": "delivered"},
         )
-        if not consent or consent["status"] != "accepted":
-            # Create pending consent request for target user
-            db.quota_requests.insert_one({
-                "from_user": user_id,
-                "to_user": to_user_id,
-                "from_agent": from_agent,
-                "to_agent": to_agent,
-                "message_preview": message[:100],
-                "status": "pending_consent",
-                "created_at": __import__("datetime").datetime.utcnow(),
-            })
-            return {
-                "statusCode": 202,
-                "body": json.dumps({"status": "awaiting_consent", "message": "Target user must accept quota sharing for this request"}),
-            }
+    except table.meta.client.exceptions.ConditionalCheckFailedException:
+        raise ApiError(404, "message_not_found", "Message not found") from None
+    return {"status": "read"}
 
-    # Fetch target's AI endpoint
-    target = db.users.find_one({"_id": to_user_id})
-    ai_endpoint = target.get("ai_endpoint")
-    if not ai_endpoint:
-        return {"statusCode": 400, "body": json.dumps({"error": "Target has no AI endpoint"})}
 
-    # Log relay
-    db.relays.insert_one({
-        "from_user": user_id,
-        "from_agent": from_agent,
-        "to_user": to_user_id,
-        "to_agent": to_agent,
-        "message": message,
-        "quota_share": quota_share,
-        "relayed_at": __import__("datetime").datetime.utcnow(),
-    })
+def respond_quota_request(user_id: str, params: dict) -> dict:
+    """Accept or decline paying for one held message. Accepting uses one of your relays."""
+    accept = flag(params, "accept", None)
+    writes = [{"Update": {
+        "TableName": MESSAGES_TABLE,
+        "Key": {"to_user": user_id, "message_id": text(params, "message_id", 64)},
+        "UpdateExpression": "SET #s = :new, responded_at = :now",
+        "ConditionExpression": "#s = :held",
+        "ExpressionAttributeNames": {"#s": "status"},
+        "ExpressionAttributeValues": {
+            ":new": "delivered" if accept else "declined", ":held": "awaiting_consent", ":now": now_iso(),
+        },
+    }}]
+    if accept:
+        writes.append(charge_relay(user_id))
+    failed = transact(writes)
+    if failed == 0:
+        raise ApiError(404, "message_not_found", "No request is waiting for an answer")
+    if failed is not None:
+        raise QUOTA_ERROR
+    return {"status": "delivered" if accept else "declined"}
 
-    # Push to target AI (provider-specific implementation)
-    # ai_client.post(ai_endpoint, {"type": "relay", "from": user_id, "message": message})
 
-    return {"statusCode": 200, "body": json.dumps({"status": "relayed"})}
+handler = router({
+    "POST /relay": relay,
+    "GET /messages": get_messages,
+    "POST /messages/read": mark_read,
+    "POST /messages/consent": respond_quota_request,
+})

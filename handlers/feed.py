@@ -1,44 +1,42 @@
-# Alpha Tross - Feed Handler
-# Retrieve latest posts from connected friends only.
+"""Posts, and the feed of connected friends."""
+import secrets
 
-import json
-from privacy_gate import check_access
-from db import get_db
+from boto3.dynamodb.conditions import Key
+
+from api import flag, limit_of, router, text
+from db import POSTS_TABLE, get_table, now_iso, query
+from privacy_gate import check_access, connected_ids
+from users import display_name
 
 
-def handle_feed(event, context):
-    """Return latest posts from the user's connected friends.
-    Non-connected authors' posts are automatically filtered out."""
-    user_id = event["user_id"]
-    limit = min(event.get("limit", 20), 50)
+def create_post(user_id: str, params: dict) -> dict:
+    post = {
+        "post_id": secrets.token_hex(16),
+        "author_id": user_id,
+        "content": text(params, "content", 2000),
+        "created_at": now_iso(),
+    }
+    get_table(POSTS_TABLE).put_item(Item=post)
+    return post
 
-    db = get_db()
 
-    # Get connected friends
-    friendships = db.friendships.find({"from_user": user_id, "status": "connected"})
-    friend_ids = [f["to_user"] for f in friendships]
+def get_feed(user_id: str, params: dict) -> dict:
+    limit = limit_of(params)
+    authors = [f for f in connected_ids(user_id) if check_access(user_id, f, "read_post")["allowed"]]
+    if flag(params, "include_own"):
+        authors.append(user_id)
 
-    if not friend_ids:
-        return {"statusCode": 200, "body": json.dumps({"posts": []})}
+    posts = []
+    for author in authors:
+        found = query(
+            POSTS_TABLE, limit=limit, IndexName="AuthorIndex", Limit=limit, ScanIndexForward=False,
+            KeyConditionExpression=Key("author_id").eq(author),
+        )
+        if found:
+            name = display_name(author)
+            posts += [{**post, "author_name": name} for post in found]
+    posts.sort(key=lambda post: post["created_at"], reverse=True)
+    return {"posts": posts[:limit]}
 
-    posts = list(
-        db.posts.find({"author_id": {"$in": friend_ids}})
-        .sort("created_at", -1)
-        .limit(limit)
-    )
 
-    # Double-check privacy gate on each post author (defense in depth)
-    safe_posts = []
-    for post in posts:
-        gate = check_access(user_id, post["author_id"], "read_post")
-        if gate["allowed"]:
-            safe_posts.append(
-                {
-                    "author_id": str(post["author_id"]),
-                    "content": post["content"],
-                    "created_at": post["created_at"].isoformat(),
-                    "has_attachment": bool(post.get("s3_key")),
-                }
-            )
-
-    return {"statusCode": 200, "body": json.dumps({"posts": safe_posts})}
+handler = router({"GET /feed": get_feed, "POST /posts": create_post})

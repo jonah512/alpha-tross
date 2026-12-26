@@ -1,128 +1,95 @@
-# Alpha Tross - File Relay Layer
-# S3 presigned URL upload, confirmation, and cross-agent relay
-
+"""File relay: presigned S3 upload, confirmation, and delivery to a friend's inbox."""
 import os
-import json
+import re
+import secrets
+from functools import lru_cache
+
 import boto3
-import hashlib
-from datetime import datetime, timedelta
+from botocore.config import Config
+from botocore.exceptions import ClientError
 
-from privacy_gate import check_access
-from db import get_db
+from api import ApiError, router, text
+from db import FILE_UPLOADS_TABLE, get_table, now_iso
+from messages import deliver
+from plans import limits
 
-S3_BUCKET = os.environ.get("S3_BUCKET", "alpha-tross-files")
-PRESIGN_EXPIRY = 3600  # 1 hour for upload
-DOWNLOAD_EXPIRY = 86400  # 24 hours for relayed download links
-
-s3 = boto3.client("s3")
+UPLOAD_EXPIRY = 3600
 
 
-def handle_upload(event, context):
-    """Issue a presigned S3 URL for file upload. Privacy gate checked first."""
-    user_id = event["user_id"]
-    filename = event["filename"]
-    content_type = event.get("content_type", "application/octet-stream")
-    target_user_id = event.get("target_user_id")
+@lru_cache(maxsize=1)
+def _s3():
+    return boto3.client("s3", config=Config(signature_version="s3v4"))
 
-    # Privacy gate: if targeting another user, relationship must be connected
-    if target_user_id:
-        gate = check_access(user_id, target_user_id, "file_upload")
-        if not gate["allowed"]:
-            return {"statusCode": 403, "body": json.dumps({"error": gate["reason"]})}
 
-    key = f"uploads/{user_id}/{datetime.utcnow().isoformat()}/{filename}"
-    presigned = s3.generate_presigned_url(
+def file_upload(user_id: str, params: dict) -> dict:
+    """Issue a URL for one PUT. The client must send the same Content-Type."""
+    name = re.split(r"[\\/]", text(params, "filename", 200))[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name)
+    if name in ("", ".", ".."):
+        raise ApiError(400, "invalid_parameter", "filename is not valid")
+    content_type = text(params, "content_type", 100, required=False) or "application/octet-stream"
+    key = f"uploads/{user_id}/{secrets.token_hex(16)}/{name}"
+    get_table(FILE_UPLOADS_TABLE).put_item(Item={
+        "s3_key": key, "user_id": user_id, "filename": name, "content_type": content_type,
+        "status": "pending", "created_at": now_iso(),
+    })
+    url = _s3().generate_presigned_url(
         "put_object",
-        Params={"Bucket": S3_BUCKET, "Key": key, "ContentType": content_type},
-        ExpiresIn=PRESIGN_EXPIRY,
+        Params={"Bucket": os.environ["S3_BUCKET"], "Key": key, "ContentType": content_type},
+        ExpiresIn=UPLOAD_EXPIRY,
     )
-
-    # Record pending upload in MongoDB
-    db = get_db()
-    db.file_uploads.insert_one({
-        "user_id": user_id,
-        "target_user_id": target_user_id,
-        "s3_key": key,
-        "filename": filename,
-        "content_type": content_type,
-        "status": "pending",
-        "created_at": datetime.utcnow(),
-        "expires_at": datetime.utcnow() + timedelta(seconds=PRESIGN_EXPIRY),
-    })
-
-    return {
-        "statusCode": 200,
-        "body": json.dumps({"upload_url": presigned, "s3_key": key}),
-    }
+    return {"upload_url": url, "s3_key": key, "content_type": content_type,
+            "expires_in_seconds": UPLOAD_EXPIRY, "max_bytes": limits(user_id)["file_bytes"]}
 
 
-def handle_confirm(event, context):
-    """Confirm upload completed; verify object exists in S3."""
-    user_id = event["user_id"]
-    s3_key = event["s3_key"]
+def _own_file(user_id: str, params: dict) -> dict:
+    item = get_table(FILE_UPLOADS_TABLE).get_item(Key={"s3_key": text(params, "s3_key", 1024)}).get("Item")
+    if not item or item["user_id"] != user_id:
+        raise ApiError(404, "file_not_found", "File not found")
+    return item
 
-    db = get_db()
-    record = db.file_uploads.find_one({"s3_key": s3_key, "user_id": user_id, "status": "pending"})
-    if not record:
-        return {"statusCode": 404, "body": json.dumps({"error": "Upload record not found"})}
 
+def _check_object(user_id: str, key: str) -> int:
+    """Size of the stored object. An upload URL cannot cap the size, so it is checked here."""
+    bucket = os.environ["S3_BUCKET"]
     try:
-        s3.head_object(Bucket=S3_BUCKET, Key=s3_key)
-    except Exception:
-        return {"statusCode": 400, "body": json.dumps({"error": "Object not found in S3"})}
+        size = _s3().head_object(Bucket=bucket, Key=key)["ContentLength"]
+    except ClientError:
+        raise ApiError(400, "file_not_uploaded", "The file has not been uploaded") from None
+    if size > limits(user_id)["file_bytes"]:
+        _s3().delete_object(Bucket=bucket, Key=key)
+        raise ApiError(413, "file_too_large", "The file is larger than the plan allows")
+    return size
 
-    db.file_uploads.update_one(
-        {"_id": record["_id"]},
-        {"$set": {"status": "uploaded", "confirmed_at": datetime.utcnow()}},
+
+def file_confirm(user_id: str, params: dict) -> dict:
+    item = _own_file(user_id, params)
+    size = _check_object(user_id, item["s3_key"])
+    get_table(FILE_UPLOADS_TABLE).update_item(
+        Key={"s3_key": item["s3_key"]},
+        UpdateExpression="SET #s = :uploaded, size_bytes = :size, confirmed_at = :now",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":uploaded": "uploaded", ":size": size, ":now": now_iso()},
     )
-    return {"statusCode": 200, "body": json.dumps({"status": "uploaded", "s3_key": s3_key})}
+    return {"status": "uploaded", "s3_key": item["s3_key"], "size_bytes": size}
 
 
-def handle_relay(event, context):
-    """Relay a file reference (not bytes) to the target user's AI agent.
-    Only a 24-hour presigned download link is sent."""
-    user_id = event["user_id"]
-    target_user_id = event["target_user_id"]
-    s3_key = event["s3_key"]
-
-    gate = check_access(user_id, target_user_id, "file_relay")
-    if not gate["allowed"]:
-        return {"statusCode": 403, "body": json.dumps({"error": gate["reason"]})}
-
-    db = get_db()
-    record = db.file_uploads.find_one({"s3_key": s3_key, "user_id": user_id, "status": "uploaded"})
-    if not record:
-        return {"statusCode": 404, "body": json.dumps({"error": "File not found or not confirmed"})}
-
-    download_url = s3.generate_presigned_url(
-        "get_object",
-        Params={"Bucket": S3_BUCKET, "Key": s3_key},
-        ExpiresIn=DOWNLOAD_EXPIRY,
+def file_relay(user_id: str, params: dict) -> dict:
+    item = _own_file(user_id, params)
+    if item["status"] != "uploaded":
+        raise ApiError(400, "file_not_confirmed", "Confirm the upload first")
+    # Checked again: the upload URL may have been used a second time after confirmation.
+    _check_object(user_id, item["s3_key"])
+    return deliver(
+        user_id, text(params, "target_user_id", 128),
+        text(params, "from_agent", 40, required=False),
+        text(params, "to_agent", 40, required=False),
+        kind="file", s3_key=item["s3_key"], filename=item["filename"], content_type=item["content_type"],
     )
 
-    # Fetch target's registered AI endpoint
-    target = db.users.find_one({"_id": target_user_id})
-    ai_endpoint = target.get("ai_endpoint")
-    if not ai_endpoint:
-        return {"statusCode": 400, "body": json.dumps({"error": "Target has no AI endpoint registered"})}
 
-    # Push reference-only payload to target AI (implementation depends on provider SDK)
-    payload = {
-        "type": "file_relay",
-        "from_user": user_id,
-        "filename": record["filename"],
-        "content_type": record["content_type"],
-        "download_url": download_url,
-        "expires_in_hours": 24,
-    }
-    # ai_client.post(ai_endpoint, payload)  -- provider-specific call
-
-    db.file_relays.insert_one({
-        "from_user": user_id,
-        "to_user": target_user_id,
-        "s3_key": s3_key,
-        "relayed_at": datetime.utcnow(),
-        "download_expires_at": datetime.utcnow() + timedelta(seconds=DOWNLOAD_EXPIRY),
-    })
-
-    return {"statusCode": 200, "body": json.dumps({"status": "relayed", "expires_in_hours": 24})}
+handler = router({
+    "POST /files/upload": file_upload,
+    "POST /files/confirm": file_confirm,
+    "POST /files/relay": file_relay,
+})
