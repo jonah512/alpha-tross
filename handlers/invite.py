@@ -1,76 +1,75 @@
-# Alpha Tross - Invite Link Handler
-# Generate and consume one-time invite links for frictionless friend connections.
-
-import json
+"""One-time invite links. Using one connects both people immediately."""
+import os
 import secrets
-from datetime import datetime, timedelta
-from db import get_db
+from datetime import datetime, timedelta, timezone
+
+from api import ApiError, router, text
+from db import INVITES_TABLE, get_table, now_iso
+from plans import limits
+from privacy_gate import connect_by_invite, connected_ids, status_for
+from users import display_name, email_hash, get_user
 
 INVITE_EXPIRY_HOURS = 72
 
 
-def handle_create_invite(event, context):
-    """Create a one-time invite link. Recipient opens it, relationship becomes connected immediately."""
-    user_id = event["user_id"]
-    target_hint = event.get("target_hint")  # optional: phone/email of intended recipient
+def create_invite(user_id: str, params: dict) -> dict:
+    """`target_hint` is optional; when given, only the owner of that email can use the link."""
+    hint = text(params, "target_hint", 254, required=False)
+    if hint and "@" not in hint:
+        raise ApiError(400, "invalid_parameter", "target_hint must be an email address")
 
     token = secrets.token_urlsafe(32)
-    db = get_db()
-
-    db.invites.insert_one({
+    expires = datetime.now(timezone.utc) + timedelta(hours=INVITE_EXPIRY_HOURS)
+    item = {
         "token": token,
         "from_user": user_id,
-        "target_hint_hash": __import__("hashlib").sha256(target_hint.encode()).hexdigest() if target_hint else None,
         "status": "active",
-        "created_at": datetime.utcnow(),
-        "expires_at": datetime.utcnow() + timedelta(hours=INVITE_EXPIRY_HOURS),
-        "used_at": None,
-        "used_by": None,
-    })
-
-    link = f"https://alpha-tross.app/invite/{token}"
-    share_text = f"Join me on Alpha Tross - the AI-mediated social network: {link}"
-
-    return {
-        "statusCode": 200,
-        "body": json.dumps({"link": link, "share_text": share_text, "expires_in_hours": INVITE_EXPIRY_HOURS}),
+        "created_at": now_iso(),
+        "expires_at": expires.isoformat(timespec="microseconds"),
     }
+    if hint:
+        item["target_hint_hash"] = email_hash(hint)
+    get_table(INVITES_TABLE).put_item(Item=item)
+
+    # The token sits in the fragment, which browsers do not send to web servers.
+    base = os.environ.get("WEB_BASE_URL", "http://localhost:3000")
+    return {"token": token, "link": f"{base}/#invite={token}", "expires_in_hours": INVITE_EXPIRY_HOURS}
 
 
-def handle_use_invite(event, context):
-    """Consume an invite link. Creates bidirectional connected friendship."""
-    token = event["token"]
-    user_id = event["user_id"]
+def use_invite(user_id: str, params: dict) -> dict:
+    token = text(params, "token", 128)
+    invite = get_table(INVITES_TABLE).get_item(Key={"token": token}, ConsistentRead=True).get("Item")
+    if not invite or invite["status"] != "active":
+        raise ApiError(404, "invite_not_found", "Invite not found or already used")
+    if invite["expires_at"] < now_iso():
+        raise ApiError(410, "invite_expired", "Invite expired")
 
-    db = get_db()
-    invite = db.invites.find_one({"token": token, "status": "active"})
+    inviter = invite["from_user"]
+    if inviter == user_id:
+        raise ApiError(400, "own_invite", "You cannot use your own invite")
+    hint = invite.get("target_hint_hash")
+    if hint and hint != (get_user(user_id) or {}).get("email_hash"):
+        raise ApiError(403, "invite_for_someone_else", "This invite is for another email address")
+    if status_for(user_id, inviter) != "connected":
+        for person, code in ((user_id, "friend_limit_reached"), (inviter, "other_friend_limit_reached")):
+            if len(connected_ids(person)) >= limits(person)["friends"]:
+                raise ApiError(403, code, "The friend limit of the plan has been reached")
 
-    if not invite:
-        return {"statusCode": 404, "body": json.dumps({"error": "Invite not found or expired"})}
+    failed = connect_by_invite(user_id, inviter, {"Update": {
+        "TableName": INVITES_TABLE,
+        "Key": {"token": token},
+        "UpdateExpression": "SET #s = :used, used_by = :user, used_at = :now",
+        "ConditionExpression": "#s = :active",
+        "ExpressionAttributeNames": {"#s": "status"},
+        "ExpressionAttributeValues": {
+            ":used": "used", ":active": "active", ":user": user_id, ":now": now_iso(),
+        },
+    }})
+    if failed == 0:
+        raise ApiError(404, "invite_not_found", "Invite not found or already used")
+    if failed is not None:
+        raise ApiError(403, "request_not_allowed", "You cannot connect with this person")
+    return {"status": "connected", "friend": {"user_id": inviter, "display_name": display_name(inviter)}}
 
-    if invite["expires_at"] < datetime.utcnow():
-        db.invites.update_one({"token": token}, {"$set": {"status": "expired"}})
-        return {"statusCode": 410, "body": json.dumps({"error": "Invite expired"})}
 
-    if str(invite["from_user"]) == user_id:
-        return {"statusCode": 400, "body": json.dumps({"error": "Cannot use your own invite"})}
-
-    # Mark invite used
-    db.invites.update_one(
-        {"token": token},
-        {"$set": {"status": "used", "used_at": datetime.utcnow(), "used_by": user_id}},
-    )
-
-    # Create bidirectional connected friendship
-    db.friendships.update_one(
-        {"from_user": invite["from_user"], "to_user": user_id},
-        {"$set": {"status": "connected", "via": "invite", "connected_at": datetime.utcnow()}},
-        upsert=True,
-    )
-    db.friendships.update_one(
-        {"from_user": user_id, "to_user": invite["from_user"]},
-        {"$set": {"status": "connected", "via": "invite", "connected_at": datetime.utcnow()}},
-        upsert=True,
-    )
-
-    return {"statusCode": 200, "body": json.dumps({"status": "connected", "friend": str(invite["from_user"])})}
+handler = router({"POST /invite": create_invite, "POST /invite/{token}": use_invite})

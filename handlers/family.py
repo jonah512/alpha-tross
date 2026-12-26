@@ -1,43 +1,48 @@
-# Alpha Tross - Agent Family Handler
-# Register agents, validate delegation paths, enforce cross-side relay rules.
+"""The user's own AI agents, and which paths between agents are allowed."""
+from boto3.dynamodb.conditions import Key
 
-import json
-from db import get_db
+from agent_family import is_registered, side_rule
+from api import ApiError, router, text
+from db import AGENTS_TABLE, get_table, now_iso, query
+from plans import limits
 
-
-def handle_register_agent(event, context):
-    """Register an AI agent into the user's self-side pool."""
-    user_id = event["user_id"]
-    agent_name = event["agent_name"]
-    provider = event["provider"]  # grok, gemini, chatgpt, etc.
-    endpoint = event.get("endpoint")
-
-    db = get_db()
-    db.agents.update_one(
-        {"user_id": user_id, "name": agent_name},
-        {
-            "$set": {
-                "provider": provider,
-                "endpoint": endpoint,
-                "side": "self",
-                "registered_at": __import__("datetime").datetime.utcnow(),
-            }
-        },
-        upsert=True,
-    )
-    return {"statusCode": 200, "body": json.dumps({"status": "registered", "agent": agent_name})}
+PROVIDERS = ("claude", "chatgpt", "gemini", "grok", "other")
 
 
-def handle_check_path(event, context):
-    """Check whether a relay path between two agents is allowed.
-    Self-side to self-side: allowed (delegation).
-    Self-side to other-side: allowed (cross-side relay).
-    Other-side to other-side: denied."""
-    from_side = event["from_side"]
-    to_side = event["to_side"]
+def list_agents(user_id: str, params: dict) -> dict:
+    agents = query(AGENTS_TABLE, KeyConditionExpression=Key("user_id").eq(user_id))
+    return {"agents": [{k: a.get(k) for k in ("agent_name", "provider", "registered_at")} for a in agents]}
 
-    if from_side == "self" and to_side == "self":
-        return {"statusCode": 200, "body": json.dumps({"allowed": True, "mode": "delegation"})}
-    if from_side == "self" and to_side == "other":
-        return {"statusCode": 200, "body": json.dumps({"allowed": True, "mode": "cross_side_relay"})}
-    return {"statusCode": 403, "body": json.dumps({"allowed": False, "reason": "Same-side cross-user relay blocked"})}
+
+def register_agent(user_id: str, params: dict) -> dict:
+    name = text(params, "agent_name", 40)
+    provider = text(params, "provider", 20).lower()
+    if provider not in PROVIDERS:
+        raise ApiError(400, "invalid_parameter", f"provider must be one of: {', '.join(PROVIDERS)}")
+    if not is_registered(user_id, name):
+        if len(list_agents(user_id, {})["agents"]) >= limits(user_id)["agents"]:
+            raise ApiError(403, "agent_limit_reached", "The agent limit of the plan has been reached")
+    get_table(AGENTS_TABLE).put_item(Item={
+        "user_id": user_id, "agent_name": name, "provider": provider, "registered_at": now_iso(),
+    })
+    return {"status": "registered", "agent_name": name, "provider": provider}
+
+
+def remove_agent(user_id: str, params: dict) -> dict:
+    get_table(AGENTS_TABLE).delete_item(Key={"user_id": user_id, "agent_name": text(params, "agent_name", 40)})
+    return {"status": "removed"}
+
+
+def check_agent_path(user_id: str, params: dict) -> dict:
+    sides = [text(params, name, 10) for name in ("from_side", "to_side")]
+    if any(side not in ("self", "other") for side in sides):
+        raise ApiError(400, "invalid_parameter", "from_side and to_side must be self or other")
+    return side_rule(*sides)
+
+
+handler = router({
+    "GET /agents": list_agents,
+    "POST /agents": register_agent,
+    "POST /agents/remove": remove_agent,
+    "POST /agents/path": check_agent_path,
+})

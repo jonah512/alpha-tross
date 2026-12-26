@@ -1,51 +1,45 @@
-# Alpha Tross - Address Book Discovery Handler
-# Matches phone/email hashes against registered users, returns connection status only.
+"""Address book discovery: which contacts are already here, and nothing else about them."""
+from boto3.dynamodb.conditions import Key
 
-import json
-from privacy_gate import check_access
-from db import get_db
-import hashlib
+from api import ApiError, router
+from db import USERS_TABLE, query
+from privacy_gate import status_for
+from users import display_name, email_hash, phone_hash
+
+MAX_CONTACTS = 100
 
 
-def handle_discover(event, context):
-    """Discover which contacts from the user's address book are already on Alpha Tross.
-    Returns existence + connection status only. No names, profiles, or details for non-connected users."""
-    user_id = event["user_id"]
-    contacts = event["contacts"]  # list of {phone, email}
+def _find(index: str, attribute: str, value: str) -> str | None:
+    items = query(USERS_TABLE, limit=1, IndexName=index, KeyConditionExpression=Key(attribute).eq(value))
+    return items[0]["user_id"] if items else None
 
-    db = get_db()
+
+def discover(user_id: str, params: dict) -> dict:
+    contacts = params.get("contacts")
+    if not isinstance(contacts, list) or not contacts or len(contacts) > MAX_CONTACTS:
+        raise ApiError(400, "invalid_parameter", f"contacts must be a list of 1 to {MAX_CONTACTS} items")
+
     results = []
+    for index, contact in enumerate(contacts):
+        if not isinstance(contact, dict):
+            raise ApiError(400, "invalid_parameter", "Each contact must be an object with email or phone")
+        email, phone = contact.get("email"), contact.get("phone")
+        match = None
+        if isinstance(email, str) and email.strip():
+            match = _find("EmailHashIndex", "email_hash", email_hash(email))
+        if not match and isinstance(phone, str) and phone.strip():
+            match = _find("PhoneHashIndex", "phone_hash", phone_hash(phone))
 
-    for contact in contacts:
-        phone_hash = hashlib.sha256(contact.get("phone", "").encode()).hexdigest() if contact.get("phone") else None
-        email_hash = hashlib.sha256(contact.get("email", "").encode()).hexdigest() if contact.get("email") else None
-
-        query = {"$or": []}
-        if phone_hash:
-            query["$or"].append({"phone_hash": phone_hash})
-        if email_hash:
-            query["$or"].append({"email_hash": email_hash})
-
-        if not query["$or"]:
+        # `index` ties a result to its contact without sending the address back.
+        if not match:
+            results.append({"index": index, "status": "not_registered"})
             continue
+        status = "self" if match == user_id else status_for(user_id, match)
+        result = {"index": index, "user_id": match, "status": status}
+        if status == "connected":
+            result["display_name"] = display_name(match)
+        results.append(result)
+    return {"contacts": results}
 
-        match = db.users.find_one(query, {"_id": 1, "handle": 1})
-        if match:
-            # Check relationship state
-            rel = db.friendships.find_one(
-                {"$or": [
-                    {"from_user": user_id, "to_user": match["_id"]},
-                    {"from_user": match["_id"], "to_user": user_id}
-                ]}
-            )
-            status = rel["status"] if rel else "not_connected"
-            results.append({
-                "user_id": str(match["_id"]),
-                "handle": match.get("handle"),
-                "status": status,
-                # Deliberately omitting name/profile for non-connected users
-            })
-        else:
-            results.append({"status": "not_registered"})
 
-    return {"statusCode": 200, "body": json.dumps({"contacts": results})}
+handler = router({"POST /discover": discover})

@@ -4,31 +4,31 @@ AI-mediated social network. Backend-only SNS connecting AI agents (Grok, Gemini,
 
 ## Core Concept
 
-Users talk to their AI assistant (e.g., "Ara, find my friend Hyunjin and send him a message"). The backend relays the request to the friend's AI agent. No web frontend required - pure conversation.
+Users talk to their AI assistant (e.g., "Ara, find my friend Hyunjin and send him a message"). The backend puts the message in the friend's inbox, and the friend's assistant reads it from there. A small web app covers sign-up, connecting an assistant, friends, messages and posts.
 
 ## Architecture
 
-- **AWS Lambda** handlers (SAM template) for each tool
-- **MongoDB Atlas** for users, friendships, posts, messages, agent families
-- **S3** for file relay via presigned URLs
-- **Cognito** for token-based auth
-- **API Gateway** for routing
-- **MCP Server** exposing tools: address book discovery, question relay, invite links, feed, agent family, privacy gate, public profile search, friend request, file relay
+- **API Gateway + Lambda** (Python 3.12, `template.yaml`): REST endpoints for the web app, and `POST /mcp` for AI assistants. Both call the same functions.
+- **DynamoDB** for all data, **S3** for files (presigned URLs), **Cognito** for sign-in (email or Google)
+- `layers/common/python/`: shared rules. `api.py` (identity, validation, routing), `privacy_gate.py` (relationships), `plans.py` (limits), `messages.py` (delivery), `users.py`, `agent_family.py`, `db.py`
+- `handlers/`, `file_relay.py`: one module per feature. `handlers/mcp_server.py` lists the MCP tools.
+- `web/`: static web app without a build step. `web/config.js` holds the public settings of the stack.
+
+The caller is always the signed-in Cognito user. A `user_id` sent in a request is ignored.
 
 ## Privacy Model
 
 - Relationship states: pending / connected / blocked
-- Pending: existence check only, no profile or data access
-- Blocked: hard deny
-- Connected: full access
-- Phone/email stored as SHA-256 hashes only
-- Public profiles are opt-in with limited fields
+- Pending: no access. The person asked sees the requester's name; the requester sees no name until accepted.
+- Blocked: hard deny in both directions; the blocked person only sees "not connected"
+- Connected: messages, files and posts
+- Phone/email are stored as SHA-256 hashes in DynamoDB, and only once Cognito has verified them. Cognito itself keeps the sign-in email.
 
 ## Agent Family
 
-- Self-side agents (Finn, Wayne, Pitts, Kevin, Ian, Jarvis) can delegate freely within the user's pool
-- Cross-side relay requires opposite sides
-- Quota sharing with per-request consent (friend must accept each time)
+- Your own agents can delegate to each other freely, without using quota
+- Messages to another person require a connection
+- Quota sharing: the recipient pays for one held message, and must accept each time
 
 ## Business Model
 
@@ -38,14 +38,23 @@ Users talk to their AI assistant (e.g., "Ara, find my friend Hyunjin and send hi
 - Per-relay overage billing at 5-10x cost
 - Enterprise: internal agent pool hosting
 
+## Development
+
+```
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements-dev.txt   # .venv/bin/python on macOS and Linux
+.venv/Scripts/python -m pytest
+.venv/Scripts/python dev/server.py                            # http://localhost:3000
+```
+
+The local server simulates AWS in memory and replaces sign-in with two test people. Open the second one in a private window to try both sides. Data is lost when it stops.
+
 ## Deployment
 
-1. Create MongoDB Atlas M0 cluster
-2. Set network access to 0.0.0.0/0 (Lambda has no fixed IP)
-3. Create IAM role for Lambda
-4. `sam build && sam deploy --parameter-overrides AtlasUri=$MURI`
-5. Register API endpoint in MCP client
+`sam build && sam deploy`, with the parameters described in `template.yaml`. Then copy the outputs to `web/config.js`.
+
+The stack that is running now was deployed from code that is not in this repository. Compare the two before deploying from here.
 
 ## Status
 
-Prototype stage. 10 tools implemented. Awaiting AWS account creation and first deploy.
+Prototype. Not built yet: public profile search, payments and plan changes, file upload in the web app, web hosting.

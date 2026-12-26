@@ -1,0 +1,6 @@
+boto3
+moto[dynamodb,s3,cognitoidp]>=5
+pytest
+pyyaml
+cfn-lint
+aws-sam-translator

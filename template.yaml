@@ -7,6 +7,34 @@ Parameters:
     Type: String
     Default: alpha-tross-files
     Description: S3 bucket for file relay
+  WebBaseUrl:
+    Type: String
+    Default: http://localhost:3000
+    AllowedPattern: 'https?://[^/]+'
+    Description: Origin of the web app, without a trailing slash. Used for CORS, invite links and sign-in callbacks.
+  PublicApiUrl:
+    Type: String
+    Default: https://p3chrkkdkc.execute-api.us-east-1.amazonaws.com/prod
+    Description: Public URL of this API including the stage. Only known after the first deploy of a new stack.
+  CognitoDomainPrefix:
+    Type: String
+    Default: alpha-tross-auth-615894661206
+  McpCallbackUrls:
+    Type: CommaDelimitedList
+    Default: https://claude.ai/api/mcp/auth_callback
+    Description: OAuth callback URLs of the MCP clients that may connect
+  GoogleClientId:
+    Type: String
+    Default: ''
+  GoogleClientSecret:
+    Type: String
+    Default: ''
+    NoEcho: true
+
+Conditions:
+  HasGoogleOAuth: !And
+    - !Not [!Equals [!Ref GoogleClientId, '']]
+    - !Not [!Equals [!Ref GoogleClientSecret, '']]
 
 Globals:
   Function:
@@ -15,6 +43,17 @@ Globals:
     Environment:
       Variables:
         S3_BUCKET: !Ref S3BucketName
+        WEB_BASE_URL: !Ref WebBaseUrl
+        PUBLIC_API_URL: !Ref PublicApiUrl
+        COGNITO_DOMAIN: !Sub "https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
+        USERS_TABLE: !Ref UsersTable
+        RELATIONSHIPS_TABLE: !Ref RelationshipsTable
+        POSTS_TABLE: !Ref PostsTable
+        AGENTS_TABLE: !Ref AgentsTable
+        INVITES_TABLE: !Ref InvitesTable
+        QUOTA_TABLE: !Ref QuotaTable
+        FILE_UPLOADS_TABLE: !Ref FileUploadsTable
+        MESSAGES_TABLE: !Ref MessagesTable
 
 Resources:
 
@@ -42,7 +81,6 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:Query
-                  - dynamodb:Scan
                 Resource:
                   - !GetAtt UsersTable.Arn
                   - !GetAtt RelationshipsTable.Arn
@@ -50,23 +88,104 @@ Resources:
                   - !GetAtt AgentsTable.Arn
                   - !GetAtt InvitesTable.Arn
                   - !GetAtt QuotaTable.Arn
+                  - !GetAtt FileUploadsTable.Arn
+                  - !GetAtt MessagesTable.Arn
+                  - !Sub "${UsersTable.Arn}/index/*"
+                  - !Sub "${RelationshipsTable.Arn}/index/*"
+                  - !Sub "${PostsTable.Arn}/index/*"
+                  - !Sub "${MessagesTable.Arn}/index/*"
+        - PolicyName: FileBucketAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub "arn:aws:s3:::${S3BucketName}/uploads/*"
 
-  # Shared layer: MCP SDK + PyMongo + privacy gate + db module
   AlphaTrossLayer:
     Type: AWS::Serverless::LayerVersion
     Properties:
       LayerName: alpha-tross-common
-      Description: Shared privacy gate, agent family, DynamoDB helpers
+      Description: Shared data access, privacy gate, plans and API helpers
       ContentUri: layers/common/
       CompatibleRuntimes: [python3.12]
 
-  # Cognito User Pool for auth
+  # --- Sign-in ---------------------------------------------------------------
+
+  PreSignUpRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LinkAccounts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cognito-idp:ListUsers
+                  - cognito-idp:AdminLinkProviderForUser
+                # Naming the pool here would be circular: the pool refers to the trigger.
+                Resource: !Sub "arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*"
+
+  # The user pool depends on this function, so Globals must not refer to the pool.
+  PreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Timeout: 5
+      Handler: pre_signup.handler
+      Role: !GetAtt PreSignUpRole.Arn
+
+  PreSignUpPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreSignUpFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt AlphaTrossUserPool.Arn
+
   AlphaTrossUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
       UserPoolName: alpha-tross-users
       AutoVerifiedAttributes: [email]
       UsernameAttributes: [email]
+      LambdaConfig:
+        PreSignUp: !GetAtt PreSignUpFunction.Arn
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref CognitoDomainPrefix
+      UserPoolId: !Ref AlphaTrossUserPool
+
+  GoogleIdentityProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasGoogleOAuth
+    Properties:
+      UserPoolId: !Ref AlphaTrossUserPool
+      ProviderName: Google
+      ProviderType: Google
+      ProviderDetails:
+        client_id: !Ref GoogleClientId
+        client_secret: !Ref GoogleClientSecret
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        email_verified: email_verified
+        name: name
 
   AlphaTrossUserPoolClient:
     Type: AWS::Cognito::UserPoolClient
@@ -74,24 +193,69 @@ Resources:
       UserPoolId: !Ref AlphaTrossUserPool
       GenerateSecret: false
       ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      CallbackURLs: [!Sub "${WebBaseUrl}/"]
+      LogoutURLs: [!Sub "${WebBaseUrl}/"]
+      SupportedIdentityProviders:
+        - COGNITO
+        - !If [HasGoogleOAuth, !Ref GoogleIdentityProvider, !Ref AWS::NoValue]
 
-  # API Gateway
+  # AI assistants sign in with their own client, so they can be cut off separately.
+  McpUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref AlphaTrossUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      CallbackURLs: !Ref McpCallbackUrls
+      SupportedIdentityProviders:
+        - COGNITO
+        - !If [HasGoogleOAuth, !Ref GoogleIdentityProvider, !Ref AWS::NoValue]
+
+  # --- API -------------------------------------------------------------------
+
   AlphaTrossApi:
     Type: AWS::Serverless::Api
     Properties:
       StageName: prod
+      Cors:
+        AllowOrigin: !Sub "'${WebBaseUrl}'"
+        AllowHeaders: "'Authorization,Content-Type'"
+        AllowMethods: "'GET,POST,PUT,OPTIONS'"
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
         Authorizers:
           CognitoAuthorizer:
             UserPoolArn: !GetAtt AlphaTrossUserPool.Arn
+      GatewayResponses:
+        UNAUTHORIZED:
+          StatusCode: 401
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
+              # Tells MCP clients where to find the OAuth settings.
+              WWW-Authenticate: !Sub "'Bearer resource_metadata=\"${PublicApiUrl}/.well-known/oauth-protected-resource\"'"
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${WebBaseUrl}'"
 
-  # Lambda functions - one per tool
   DiscoverFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: handlers/
-      Handler: discover.handle_discover
+      Handler: discover.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
         Discover:
@@ -101,11 +265,78 @@ Resources:
             Path: /discover
             Method: POST
 
+  ProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: profile.handler
+      Role: !GetAtt LambdaRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        GetMe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /me
+            Method: GET
+        PutMe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /me
+            Method: PUT
+
+  FriendsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: friends.handler
+      Role: !GetAtt LambdaRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        List:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends
+            Method: GET
+        Request:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends/request
+            Method: POST
+        Respond:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends/respond
+            Method: POST
+        Remove:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends/remove
+            Method: POST
+        Block:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends/block
+            Method: POST
+        Unblock:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /friends/unblock
+            Method: POST
+
   RelayFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: handlers/
-      Handler: relay.handle_relay
+      Handler: relay.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
         Relay:
@@ -114,12 +345,31 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /relay
             Method: POST
+        Messages:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /messages
+            Method: GET
+        MarkRead:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /messages/read
+            Method: POST
+        Consent:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /messages/consent
+            Method: POST
 
   InviteFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: handlers/
-      Handler: invite.handle_create_invite
+      Handler: invite.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
         CreateInvite:
@@ -139,7 +389,8 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: handlers/
-      Handler: feed.handle_feed
+      Handler: feed.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
         Feed:
@@ -148,19 +399,38 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /feed
             Method: GET
+        CreatePost:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts
+            Method: POST
 
   FamilyFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: handlers/
-      Handler: family.handle_register_agent
+      Handler: family.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
+        ListAgents:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /agents
+            Method: GET
         RegisterAgent:
           Type: Api
           Properties:
             RestApiId: !Ref AlphaTrossApi
             Path: /agents
+            Method: POST
+        RemoveAgent:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /agents/remove
             Method: POST
         CheckPath:
           Type: Api
@@ -169,11 +439,12 @@ Resources:
             Path: /agents/path
             Method: POST
 
-  FileRelayUploadFunction:
+  FileRelayFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../
-      Handler: file_relay.handle_upload
+      CodeUri: ./
+      Handler: file_relay.handler
+      Role: !GetAtt LambdaRole.Arn
       Layers: [!Ref AlphaTrossLayer]
       Events:
         Upload:
@@ -182,28 +453,12 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /files/upload
             Method: POST
-
-  FileRelayConfirmFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      CodeUri: ../
-      Handler: file_relay.handle_confirm
-      Layers: [!Ref AlphaTrossLayer]
-      Events:
         Confirm:
           Type: Api
           Properties:
             RestApiId: !Ref AlphaTrossApi
             Path: /files/confirm
             Method: POST
-
-  FileRelayRelayFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      CodeUri: ../
-      Handler: file_relay.handle_relay
-      Layers: [!Ref AlphaTrossLayer]
-      Events:
         RelayFile:
           Type: Api
           Properties:
@@ -211,7 +466,54 @@ Resources:
             Path: /files/relay
             Method: POST
 
-  # S3 bucket for file relay
+  McpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: handlers.mcp_server.handler
+      Environment:
+        Variables:
+          COGNITO_ISSUER: !GetAtt AlphaTrossUserPool.ProviderURL
+      Role: !GetAtt LambdaRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Post:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /mcp
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+              AuthorizationScopes: [openid]
+        Get:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /mcp
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+              AuthorizationScopes: [openid]
+        ResourceMetadata:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /.well-known/oauth-protected-resource
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        ServerMetadata:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /.well-known/openid-configuration
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  # --- Storage ---------------------------------------------------------------
+
   FileBucket:
     Type: AWS::S3::Bucket
     Properties:
@@ -224,9 +526,9 @@ Resources:
       LifecycleConfiguration:
         Rules:
           - Id: ExpireUploads
+            Status: Enabled
             Prefix: uploads/
             ExpirationInDays: 30
-
 
   UsersTable:
     Type: AWS::DynamoDB::Table
@@ -236,9 +538,26 @@ Resources:
       AttributeDefinitions:
         - AttributeName: user_id
           AttributeType: S
+        - AttributeName: phone_hash
+          AttributeType: S
+        - AttributeName: email_hash
+          AttributeType: S
       KeySchema:
         - AttributeName: user_id
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: PhoneHashIndex
+          KeySchema:
+            - AttributeName: phone_hash
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: EmailHashIndex
+          KeySchema:
+            - AttributeName: email_hash
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
 
   RelationshipsTable:
     Type: AWS::DynamoDB::Table
@@ -255,6 +574,15 @@ Resources:
           KeyType: HASH
         - AttributeName: to_user
           KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: ToUserIndex
+          KeySchema:
+            - AttributeName: to_user
+              KeyType: HASH
+            - AttributeName: from_user
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
 
   PostsTable:
     Type: AWS::DynamoDB::Table
@@ -264,9 +592,22 @@ Resources:
       AttributeDefinitions:
         - AttributeName: post_id
           AttributeType: S
+        - AttributeName: author_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
       KeySchema:
         - AttributeName: post_id
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: AuthorIndex
+          KeySchema:
+            - AttributeName: author_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
 
   AgentsTable:
     Type: AWS::DynamoDB::Table
@@ -308,10 +649,55 @@ Resources:
         - AttributeName: request_id
           KeyType: HASH
 
+  FileUploadsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-file-uploads
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: s3_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: s3_key
+          KeyType: HASH
+
+  MessagesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-messages
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: to_user
+          AttributeType: S
+        - AttributeName: message_id
+          AttributeType: S
+        - AttributeName: from_user
+          AttributeType: S
+      KeySchema:
+        - AttributeName: to_user
+          KeyType: HASH
+        - AttributeName: message_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: FromUserIndex
+          KeySchema:
+            - AttributeName: from_user
+              KeyType: HASH
+            - AttributeName: message_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
 Outputs:
   ApiEndpoint:
     Value: !Sub "https://${AlphaTrossApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  McpEndpoint:
+    Value: !Sub "https://${AlphaTrossApi}.execute-api.${AWS::Region}.amazonaws.com/prod/mcp"
   UserPoolId:
     Value: !Ref AlphaTrossUserPool
   UserPoolClientId:
     Value: !Ref AlphaTrossUserPoolClient
+  McpClientId:
+    Value: !Ref McpUserPoolClient
+  CognitoDomain:
+    Value: !Sub "https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
