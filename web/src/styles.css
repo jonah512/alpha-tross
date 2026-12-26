@@ -104,3 +104,8 @@ body { padding-bottom: 110px; }
   .rows > li { padding-top: 6px; padding-bottom: 6px; }
   .panel > header { left: 0; right: 0; }
 }
+
+.wide { width: 100%; justify-items: stretch; }
+.loading::after { content: "..."; content: "..." / ""; animation: blink 1s steps(2, jump-none) infinite; }
+@keyframes blink { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .loading::after { animation: none; } }

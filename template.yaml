@@ -44,6 +44,8 @@ Globals:
   Function:
     Timeout: 30
     Runtime: python3.12
+    # CPU grows with memory. At the default 128 MB, loading boto3 alone makes a cold start slow.
+    MemorySize: 1024
     Environment:
       Variables:
         S3_BUCKET: !Ref S3BucketName
@@ -231,6 +233,8 @@ Resources:
         AllowOrigin: "'*'"
         AllowHeaders: "'Authorization,Content-Type'"
         AllowMethods: "'GET,POST,PUT,OPTIONS'"
+        # Browsers ask again before every request without this. Two hours is Chrome's maximum.
+        MaxAge: "'7200'"
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
         AddDefaultAuthorizerToCorsPreflight: false
@@ -268,6 +272,21 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /discover
             Method: POST
+
+  OverviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: handlers/
+      Handler: overview.handler
+      Role: !GetAtt LambdaRole.Arn
+      Layers: [!Ref AlphaTrossLayer]
+      Events:
+        Overview:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /overview
+            Method: GET
 
   ProfileFunction:
     Type: AWS::Serverless::Function

@@ -8,19 +8,11 @@
 <meta name="theme-color" content="#04080c">
 <title>Alpha Tross</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="styles.css">
+<script src="/config.js"></script>
 </head>
 <body>
-<div id="app"></div>
-<section id="console" aria-label="Command line">
-  <div id="output" role="log" tabindex="-1"></div>
-  <form hidden autocomplete="off">
-    <label for="command">&gt;</label>
-    <input id="command" aria-label="Command" placeholder="type help, or press / to focus" maxlength="4200" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
-  </form>
-</section>
+<div id="root"></div>
 <noscript>This page needs JavaScript.</noscript>
-<script src="config.js"></script>
-<script src="app.js" type="module"></script>
+<script src="/src/main.jsx" type="module"></script>
 </body>
 </html>

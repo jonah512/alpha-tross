@@ -1,7 +1,7 @@
 """Plan limits and monthly relay usage."""
 from datetime import datetime, timezone
 
-from db import QUOTA_TABLE, get_table
+from db import QUOTA_TABLE, get_item
 from users import get_user
 
 UNLIMITED = 1_000_000
@@ -28,7 +28,7 @@ def _usage_key(user_id: str) -> dict:
 
 
 def relays_used(user_id: str) -> int:
-    item = get_table(QUOTA_TABLE).get_item(Key=_usage_key(user_id)).get("Item")
+    item = get_item(QUOTA_TABLE, _usage_key(user_id))
     return int(item["relays"]) if item else 0
 
 

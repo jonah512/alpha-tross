@@ -8,7 +8,7 @@ from botocore.config import Config
 
 from agent_family import is_registered
 from api import ApiError, flag, limit_of, router, text
-from db import MESSAGES_TABLE, get_table, now_iso, query, transact
+from db import MESSAGES_TABLE, each, get_table, now_iso, query, transact
 from messages import QUOTA_ERROR, deliver
 from plans import charge_relay
 from users import display_name
@@ -44,12 +44,15 @@ def relay(user_id: str, params: dict) -> dict:
     )
 
 
-def _view(item: dict, box: str) -> dict:
+def _other(item: dict, box: str) -> str:
+    return item["from_user"] if box == "inbox" else item["to_user"]
+
+
+def _view(item: dict, box: str, names: dict) -> dict:
     fields = ("message_id", "from_user", "to_user", "from_agent", "to_agent", "kind", "status",
               "read", "created_at", "in_reply_to", "text", "filename", "content_type")
     out = {k: item[k] for k in fields if k in item}
-    other = item["from_user"] if box == "inbox" else item["to_user"]
-    out["other_name"] = display_name(other)
+    out["other_name"] = names[_other(item, box)]
     if box == "inbox":
         if item["status"] == "awaiting_consent":
             out["text"] = item.get("text", "")[:100]
@@ -79,7 +82,10 @@ def get_messages(user_id: str, params: dict) -> dict:
         if flag(params, "unread_only"):
             keep &= Attr("read").eq(False)
         args["FilterExpression"] = keep
-    return {"messages": [_view(m, box) for m in query(MESSAGES_TABLE, limit=limit_of(params), **args)]}
+    items = query(MESSAGES_TABLE, limit=limit_of(params), **args)
+    others = list({_other(m, box) for m in items})
+    names = dict(zip(others, each(display_name, others)))
+    return {"messages": [_view(m, box, names) for m in items]}
 
 
 def mark_read(user_id: str, params: dict) -> dict:

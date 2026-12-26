@@ -2,7 +2,7 @@
 import hashlib
 import re
 
-from db import USERS_TABLE, get_table, now_iso
+from db import USERS_TABLE, get_item, get_table, now_iso
 
 
 def _sha256(value: str) -> str:
@@ -56,7 +56,7 @@ def ensure_user(claims: dict) -> None:
 
 
 def get_user(user_id: str) -> dict | None:
-    return get_table(USERS_TABLE).get_item(Key={"user_id": user_id}).get("Item")
+    return get_item(USERS_TABLE, {"user_id": user_id})
 
 
 def display_name(user_id: str) -> str | None:

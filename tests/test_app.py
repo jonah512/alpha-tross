@@ -18,7 +18,7 @@ def aws():
         import file_relay
         import relay
         from handlers import relay as packaged_relay
-        for cached in (db.resource, file_relay._s3, relay._s3, packaged_relay._s3):
+        for cached in (db.resource, db._pool, file_relay._s3, relay._s3, packaged_relay._s3):
             cached.cache_clear()
         local_aws.create_storage()
         yield
@@ -494,8 +494,18 @@ def test_google_links_only_when_both_sides_are_verified():
 
 # --- web app ---
 
+def test_overview_matches_the_single_endpoints(ann, bob):
+    connect(ann, bob)
+    ann.post("/agents", agent_name="A", provider="claude")
+    for _ in range(3):
+        bob.post("/relay", to_user_id=ann.id, message="x")
+    ann.post("/messages/read", message_id=ann.inbox()[0]["message_id"])
+    assert ann.get("/overview") == {
+        "me": ann.get("/me"), "friends": ann.get("/friends"), "agents": ann.get("/agents")["agents"], "unread": 2}
+
+
 def test_web_app_calls_only_existing_routes():
-    script = (local_aws.ROOT / "web/app.js").read_text(encoding="utf-8")
+    script = "\n".join(f.read_text(encoding="utf-8") for f in (local_aws.ROOT / "web/src").rglob("*.js*"))
     calls = re.findall(r'api\("(\w+)", ["`]([^"`?]+)', script)
     assert len(calls) > 10
     for method, path in calls:
