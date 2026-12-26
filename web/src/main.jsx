@@ -12,7 +12,7 @@ signedIn.subscribe(() => {
   if (signedIn.get()) return;
   output.set([]);
   queryClient.clear();
-  print("Your session expired. Sign in again.", "fault");
+  print("Your session ended. Sign in again.", "fault");
 });
 
 addEventListener("hashchange", takeInvite);
