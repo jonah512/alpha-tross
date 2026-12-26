@@ -178,6 +178,34 @@ def test_relay_and_reply(ann, bob):
     ann.post("/messages/read", 404, message_id=sent["message_id"])  # not in ann's inbox
 
 
+def test_messages_come_in_pages(ann, bob):
+    connect(ann, bob)
+    for i in range(5):
+        ann.post("/relay", to_user_id=bob.id, message=str(i))
+    for reader, box in ((bob, "inbox"), (ann, "sent")):
+        texts, before, sizes = [], {}, []
+        while True:
+            page = reader.get("/messages", box=box, limit="2", **before)
+            texts += [m["text"] for m in page["messages"]]
+            sizes.append(len(page["messages"]))
+            if "next" not in page:
+                break
+            before = {"before": page["next"]}
+        assert texts == ["4", "3", "2", "1", "0"] and sizes == [2, 2, 1]
+    assert "next" not in bob.get("/messages", limit="5")  # exactly full is not followed by an empty page
+
+
+def test_declined_messages_leave_no_gap_in_a_page(ann, bob):
+    connect(ann, bob)
+    ann.post("/relay", to_user_id=bob.id, message="old")
+    for _ in range(4):
+        held = ann.post("/relay", to_user_id=bob.id, message="x", quota_share=True)["message_id"]
+        bob.post("/messages/consent", message_id=held, accept=False)
+    ann.post("/relay", to_user_id=bob.id, message="new")
+    page = bob.get("/messages", limit="2")
+    assert [m["text"] for m in page["messages"]] == ["new", "old"] and "next" not in page
+
+
 def test_relay_validates_agents_and_reply(ann, bob):
     connect(ann, bob)
     assert ann.post("/relay", 400, to_user_id=bob.id, from_agent="Ghost", message="x")["error"] == "from_agent_not_registered"

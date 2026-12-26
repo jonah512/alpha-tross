@@ -70,22 +70,31 @@ def _view(item: dict, box: str, names: dict) -> dict:
 
 
 def get_messages(user_id: str, params: dict) -> dict:
+    """One page, newest first. `next` is there when older messages follow: pass it as `before`."""
     box = params.get("box", "inbox")
     if box not in ("inbox", "sent"):
         raise ApiError(400, "invalid_parameter", "box must be inbox or sent")
+    limit, unread_only = limit_of(params), flag(params, "unread_only")
+    before = text(params, "before", 64, required=False)
     args = {"ScanIndexForward": False}
+    if not unread_only:  # unread messages may be far apart, so small reads would take many rounds
+        args["Limit"] = limit + 1
     if box == "sent":
-        args.update(IndexName="FromUserIndex", KeyConditionExpression=Key("from_user").eq(user_id))
+        args["IndexName"], keys = "FromUserIndex", Key("from_user").eq(user_id)
     else:
-        args["KeyConditionExpression"] = Key("to_user").eq(user_id)
+        keys = Key("to_user").eq(user_id)
         keep = Attr("status").ne("declined")
-        if flag(params, "unread_only"):
+        if unread_only:
             keep &= Attr("read").eq(False)
         args["FilterExpression"] = keep
-    items = query(MESSAGES_TABLE, limit=limit_of(params), **args)
+    # Message IDs start with the time, so that their order is the order of the messages.
+    args["KeyConditionExpression"] = keys & Key("message_id").lt(before) if before else keys
+    found = query(MESSAGES_TABLE, limit=limit + 1, **args)
+    items = found[:limit]
     others = list({_other(m, box) for m in items})
     names = dict(zip(others, each(display_name, others)))
-    return {"messages": [_view(m, box, names) for m in items]}
+    page = {"messages": [_view(m, box, names) for m in items]}
+    return {**page, "next": items[-1]["message_id"]} if len(found) > limit else page
 
 
 def mark_read(user_id: str, params: dict) -> dict:

@@ -1,5 +1,5 @@
 import { api, signOut } from "./api";
-import { bar, load, markRead, nameOf, recipients, refresh, relay, reply, shortId, when } from "./data";
+import { bar, findInInbox, load, markRead, nameOf, recipients, refresh, relay, reply, shortId, when } from "./data";
 import { output, print } from "./output";
 
 export const PAGE_NAMES = ["home", "messages", "friends", "feed"];
@@ -21,10 +21,8 @@ async function splitRecipient(input) {
 
 async function findMessage(id) {
   const wanted = id.replace(/^#/, "").toLowerCase();
-  const find = (messages) => (wanted.length < 3 ? []
-    : messages.filter((m) => m.status === "delivered" && m.message_id.split("-").at(-1).startsWith(wanted)));
-  let found = find(await load("inbox"));
-  if (!found.length) found = find(await load("inbox", true));
+  const found = wanted.length < 3 ? []
+    : await findInInbox((m) => m.status === "delivered" && m.message_id.split("-").at(-1).startsWith(wanted));
   if (found.length !== 1) fail(found.length ? "Several messages match. Type more of the ID." : "No such message. Type inbox to see the IDs.");
   return found[0];
 }
@@ -39,9 +37,9 @@ const COMMANDS = {
     for (const [usage, about] of Object.values(COMMANDS)) print(`${usage.padEnd(26)}${about}`);
   }],
   inbox: ["inbox", "show the last 10 messages", async () => {
-    const messages = (await load("inbox", true)).slice(0, 10);
+    const { messages } = await load("inbox", true);
     if (!messages.length) print("No messages.");
-    for (const m of messages.reverse()) {
+    for (const m of messages.toReversed()) {
       const held = m.status === "awaiting_consent";
       const from = `<${nameOf(m.other_name)}${m.from_agent ? `/${m.from_agent}` : ""}>${m.to_agent ? ` for ${m.to_agent}:` : ""}`;
       const line = `${held ? "(consent)" : `#${shortId(m)}${m.read ? " " : "*"} `} ${when(m.created_at)} ${from} ${m.kind === "file" ? `file: ${m.filename}` : m.text}`;
