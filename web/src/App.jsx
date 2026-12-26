@@ -1,17 +1,30 @@
 import { useIsFetching } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { lazy, Suspense, useSyncExternalStore } from "react";
 import { api, dropInvite, invite, signedIn, signOut } from "./api";
 import { PAGE_NAMES } from "./commands";
 import { Console } from "./Console";
 import { nameOf, prefetch, refresh, useData } from "./data";
 import { isKnownError, print } from "./output";
-import { Feed } from "./pages/Feed";
 import { Friends } from "./pages/Friends";
 import { Home } from "./pages/Home";
 import { Landing } from "./pages/Landing";
 import { Messages } from "./pages/Messages";
 import { useStore } from "./store";
 import { Body, Button, Panel } from "./ui";
+
+// Loaded when first opened, because the Markdown renderer is large.
+const loadFeed = () => import("./pages/Feed");
+const Feed = lazy(() => loadFeed().then((module) => ({ default: module.Feed }), () => ({ default: NotLoaded })));
+
+/** After a new version is deployed, a page that was open before asks for a part that is gone. */
+const NotLoaded = () => (
+  <Panel title="Reload needed">
+    <Body>
+      <p>This page could not be loaded. The site may have been updated.</p>
+      <div><Button kind="primary" onAction={() => location.reload()}>Reload</Button></div>
+    </Body>
+  </Panel>
+);
 
 const PAGES = {
   home: { label: "Home", Page: Home, data: [] },
@@ -65,7 +78,8 @@ function Main() {
   return (
     <>
       <div className="top">
-        <span>
+        <span className="brand">
+          <img src="/favicon.svg" alt="" width="26" height="26" />
           <span className="accent">alpha-tross</span><span className="soft">{`:/${page}`}</span>
           {loading && <span className="soft loading" aria-hidden="true">{" "}</span>}
         </span>
@@ -79,13 +93,19 @@ function Main() {
             <a key={name} href={`#${name}`} aria-current={name === page ? "page" : undefined}
               aria-label={counts[name] > 0 ? `${label}, ${counts[name]} new` : label}
               onClick={() => { if (name === page) refresh("overview", ...needs); }}
-              onPointerEnter={() => needs.forEach(prefetch)}>
+              onPointerEnter={() => {
+                needs.forEach(prefetch);
+                if (name === "feed") loadFeed().catch(() => {});
+              }}>
               {`${i + 1}:${name}${counts[name] > 0 ? `(${counts[name]})` : ""}`}
             </a>
           );
         })}
       </nav>
-      <main><InviteBanner /><Page /></main>
+      <main>
+        <InviteBanner />
+        <Suspense fallback={<p className="soft loading" role="status">Loading</p>}><Page /></Suspense>
+      </main>
     </>
   );
 }

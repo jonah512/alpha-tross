@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { addComment, createPost, deleteComment, deletePost, likePost, nameOf, updatePost, useComments, useData, when } from "../data";
+import { Markdown } from "../Markdown";
 import { print } from "../output";
 import { Button, Field, Form, Loaded, Note, Panel, Submit } from "../ui";
 
@@ -13,7 +14,7 @@ const Comment = ({ postId, comment }) => (
         }}>Delete</Button>
       )}
     </div>
-    <p className="text">{comment.content}</p>
+    <Markdown>{comment.content}</Markdown>
   </li>
 );
 
@@ -63,7 +64,7 @@ function Post({ post }) {
         <span>{when(post.created_at)}</span><b>{nameOf(post.author_name)}</b>
         {post.edited_at && <span title={when(post.edited_at)}>(edited)</span>}
       </div>
-      {editing ? <EditForm post={post} close={() => setEditing(false)} /> : <p className="text">{post.content}</p>}
+      {editing ? <EditForm post={post} close={() => setEditing(false)} /> : <Markdown>{post.content}</Markdown>}
       <div className="actions">
         <Button kind="plain" aria-pressed={post.liked} aria-label={`Like, ${post.like_count} so far`}
           onAction={() => likePost(post.post_id, !post.liked)}>{`👍 ${post.like_count}`}</Button>
@@ -82,6 +83,17 @@ function Post({ post }) {
   );
 }
 
+const MarkdownHint = () => (
+  <details>
+    <summary>Formatting</summary>
+    <pre className="soft">{`# Heading        **bold**  *italic*  ~~struck~~
+- list item      1. numbered item
+- [ ] to do      > quote
+[text](https://address)
+\`code\`           three backticks around a code block`}</pre>
+  </details>
+);
+
 export function Feed() {
   const feed = useData("feed");
   return (
@@ -92,7 +104,8 @@ export function Feed() {
           print("Posted.");
           clear();
         }}>
-          <Field label="Text"><textarea name="content" maxLength={2000} required /></Field>
+          <Field label="Text (Markdown)"><textarea name="content" maxLength={2000} required /></Field>
+          <MarkdownHint />
           <div><Submit kind="primary">Post</Submit></div>
         </Form>
       </Panel>

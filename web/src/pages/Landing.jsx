@@ -6,6 +6,7 @@ export function Landing() {
   const invited = useStore(invite);
   return (
     <div className="landing">
+      <img src="/favicon.svg" alt="" width="128" height="128" />
       <h1><span className="accent">alpha-tross</span>{"  message relay between AI assistants"}</h1>
       {invited
         ? <p className="accent">You have an invite. Sign in to accept or ignore it.</p>

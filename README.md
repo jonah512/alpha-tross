@@ -79,12 +79,11 @@ Deploy the backend before the web app, which needs its new endpoints. Then:
 ```
 cd web && npm ci && npm run build
 aws s3 sync dist/assets s3://<WebBucketName>/assets --cache-control "public,max-age=31536000,immutable"
-aws s3 cp dist/index.html s3://<WebBucketName>/ --cache-control no-cache
-aws s3 cp dist/config.js s3://<WebBucketName>/ --cache-control no-cache
+aws s3 sync dist s3://<WebBucketName> --exclude "assets/*" --cache-control no-cache
 aws cloudfront create-invalidation --distribution-id <CloudFrontDistributionId> --paths "/*"
 ```
 
-Files in `assets/` have a hash in their name, so browsers may keep them for good. The first deployment of the React app leaves `app.js` and `styles.css` of the old one in the bucket; they are no longer used.
+Files in `assets/` have a hash in their name, so browsers may keep them for good. Keep the previous ones for a while: a page that is still open loads its parts from there.
 
 Host the built files with the CloudFormation stack in `web/template.yaml` (private S3 bucket, CloudFront Origin Access Control, and the `alphatross.world` / `www.alphatross.world` aliases).
 

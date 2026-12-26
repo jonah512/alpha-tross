@@ -78,7 +78,7 @@ TOOLS = {
                                    {"message_id": STR, "accept": BOOL}, ("message_id", "accept")),
     "get_feed": _tool(feed.get_feed, "Latest posts from friends.",
                       {"limit": LIMIT, "include_own": BOOL}, read_only=True),
-    "create_post": _tool(feed.create_post, "Publish a post that all friends can read.",
+    "create_post": _tool(feed.create_post, "Publish a post that all friends can read. Markdown works in posts and comments.",
                          {"content": {"type": "string", "maxLength": 2000}}, ("content",)),
     "update_post": _tool(feed.update_post, "Replace the text of one of the user's own posts.",
                          {"post_id": POST, "content": {"type": "string", "maxLength": 2000}}, ("post_id", "content")),
