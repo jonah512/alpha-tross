@@ -16,7 +16,7 @@ import local_aws  # noqa: E402  (sets the environment before boto3 loads)
 from moto import mock_aws  # noqa: E402
 
 PORT = 3000
-PEOPLE = {"minji": "김민지", "junho": "박준호"}
+PEOPLE = {"minji": "Minji", "junho": "Junho"}
 CONFIG = {
     "apiUrl": f"http://localhost:{PORT}/api",
     "mcpUrl": f"http://localhost:{PORT}/api/mcp",

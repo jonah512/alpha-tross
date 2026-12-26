@@ -14,7 +14,7 @@ Parameters:
     Description: Origin of the web app, without a trailing slash. Used for invite links.
   PublicApiUrl:
     Type: String
-    Default: https://p3chrkkdkc.execute-api.us-east-1.amazonaws.com/prod
+    Default: https://hx79xs1op5.execute-api.us-east-2.amazonaws.com/prod
     Description: Public URL of this API including the stage. Only known after the first deploy of a new stack.
   CognitoDomainPrefix:
     Type: String
