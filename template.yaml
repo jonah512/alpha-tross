@@ -55,6 +55,7 @@ Globals:
         USERS_TABLE: !Ref UsersTable
         RELATIONSHIPS_TABLE: !Ref RelationshipsTable
         POSTS_TABLE: !Ref PostsTable
+        POST_ITEMS_TABLE: !Ref PostItemsTable
         AGENTS_TABLE: !Ref AgentsTable
         INVITES_TABLE: !Ref InvitesTable
         QUOTA_TABLE: !Ref QuotaTable
@@ -91,6 +92,7 @@ Resources:
                   - !GetAtt UsersTable.Arn
                   - !GetAtt RelationshipsTable.Arn
                   - !GetAtt PostsTable.Arn
+                  - !GetAtt PostItemsTable.Arn
                   - !GetAtt AgentsTable.Arn
                   - !GetAtt InvitesTable.Arn
                   - !GetAtt QuotaTable.Arn
@@ -428,6 +430,42 @@ Resources:
             RestApiId: !Ref AlphaTrossApi
             Path: /posts
             Method: POST
+        UpdatePost:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}
+            Method: PUT
+        DeletePost:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}/delete
+            Method: POST
+        LikePost:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}/like
+            Method: POST
+        Comments:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}/comments
+            Method: GET
+        AddComment:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}/comments
+            Method: POST
+        DeleteComment:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AlphaTrossApi
+            Path: /posts/{post_id}/comments/delete
+            Method: POST
 
   FamilyFunction:
     Type: AWS::Serverless::Function
@@ -693,6 +731,23 @@ Resources:
               KeyType: RANGE
           Projection:
             ProjectionType: ALL
+
+  # Likes and comments
+  PostItemsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpha-tross-post-items
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: post_id
+          AttributeType: S
+        - AttributeName: item_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: post_id
+          KeyType: HASH
+        - AttributeName: item_id
+          KeyType: RANGE
 
   AgentsTable:
     Type: AWS::DynamoDB::Table

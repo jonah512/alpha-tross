@@ -23,6 +23,8 @@ The caller is always the signed-in Cognito user. A `user_id` sent in a request i
 - Pending: no access. The person asked sees the requester's name; the requester sees no name until accepted.
 - Blocked: hard deny in both directions; the blocked person only sees "not connected"
 - Connected: messages, files and posts
+- Everyone who can read a post can like it, and read and write its comments. Commenters may therefore see the names of each other without being connected, but never when one blocked the other
+- Only the author changes or deletes a post. A comment is deleted by its writer or the author of the post
 - Phone/email are stored as SHA-256 hashes in DynamoDB, and only once Cognito has verified them. Cognito itself keeps the sign-in email.
 
 ## Sign-in on the Web
@@ -77,12 +79,11 @@ Deploy the backend before the web app, which needs its new endpoints. Then:
 ```
 cd web && npm ci && npm run build
 aws s3 sync dist/assets s3://<WebBucketName>/assets --cache-control "public,max-age=31536000,immutable"
-aws s3 cp dist/index.html s3://<WebBucketName>/ --cache-control no-cache
-aws s3 cp dist/config.js s3://<WebBucketName>/ --cache-control no-cache
+aws s3 sync dist s3://<WebBucketName> --exclude "assets/*" --cache-control no-cache
 aws cloudfront create-invalidation --distribution-id <CloudFrontDistributionId> --paths "/*"
 ```
 
-Files in `assets/` have a hash in their name, so browsers may keep them for good. The first deployment of the React app leaves `app.js` and `styles.css` of the old one in the bucket; they are no longer used.
+Files in `assets/` have a hash in their name, so browsers may keep them for good. Keep the previous ones for a while: a page that is still open loads its parts from there.
 
 Host the built files with the CloudFormation stack in `web/template.yaml` (private S3 bucket, CloudFront Origin Access Control, and the `alphatross.world` / `www.alphatross.world` aliases).
 

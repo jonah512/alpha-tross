@@ -419,6 +419,99 @@ def test_feed_shows_only_friends_newest_first(ann, bob):
     assert ann.get("/feed", include_own="true")["posts"][0]["content"] == "mine"
 
 
+def test_edit_and_delete_a_post(ann, bob):
+    connect(ann, bob)
+    post_id = ann.post("/posts", content="helo")["post_id"]
+    edited = ann.call("PUT", f"/posts/{post_id}", {"content": "hello"})
+    assert edited["content"] == "hello" and edited["edited_at"]
+    [seen] = bob.get("/feed")["posts"]
+    assert (seen["content"], seen["mine"], seen["author_name"]) == ("hello", False, "ann")
+    assert bob.call("PUT", f"/posts/{post_id}", {"content": "x"}, 403)["error"] == "not_your_post"
+    bob.post(f"/posts/{post_id}/delete", 403)
+
+    import db
+    bob.post(f"/posts/{post_id}/like", liked=True)
+    bob.post(f"/posts/{post_id}/comments", content="hi")
+    ann.post(f"/posts/{post_id}/delete")
+    assert bob.get("/feed")["posts"] == [] and db.get_table(db.POST_ITEMS_TABLE).scan()["Items"] == []
+    for path, body in (("like", {"liked": True}), ("comments", {"content": "x"}), ("delete", {})):
+        ann.post(f"/posts/{post_id}/{path}", 404, **body)
+    ann.call("PUT", f"/posts/{post_id}", {"content": "x"}, 404)
+
+
+def test_likes_count_once_per_person(ann, bob):
+    connect(ann, bob)
+    post_id = ann.post("/posts", content="x")["post_id"]
+    state = lambda who: [(p["like_count"], p["liked"]) for p in who.get("/feed", include_own="true")["posts"]]  # noqa: E731
+    assert state(ann) == [(0, False)]
+    for _ in range(2):
+        bob.post(f"/posts/{post_id}/like", liked=True)
+    assert state(ann) == [(1, False)] and state(bob) == [(1, True)]
+    ann.post(f"/posts/{post_id}/like", liked=True)
+    for _ in range(2):
+        bob.post(f"/posts/{post_id}/like", liked=False)
+    assert state(ann) == [(1, True)] and state(bob) == [(1, False)]
+    bob.post(f"/posts/{post_id}/like", 400)
+
+
+def test_comments(ann, bob):
+    connect(ann, bob)
+    cat = Person("cat")
+    connect(ann, cat)
+    post_id = ann.post("/posts", content="x")["post_id"]
+    path = f"/posts/{post_id}/comments"
+    for i in range(5):
+        (bob if i % 2 else cat).post(path, content=str(i))
+    page = bob.get(path, limit="2")
+    assert [(c["content"], c["author_name"], c["mine"]) for c in page["comments"]] == [("3", "bob", True), ("4", "cat", False)]
+    texts = [c["content"] for c in page["comments"]]
+    while "next" in page:
+        page = bob.get(path, limit="2", before=page["next"])
+        texts = [c["content"] for c in page["comments"]] + texts
+    assert texts == ["0", "1", "2", "3", "4"]
+
+    by_text = {c["content"]: c for c in bob.get(path)["comments"]}
+    assert by_text["1"]["can_delete"] and not by_text["0"]["can_delete"]
+    assert bob.post(path + "/delete", 403, comment_id=by_text["0"]["comment_id"])["error"] == "not_your_comment"
+    bob.post(path + "/delete", comment_id=by_text["1"]["comment_id"])
+    ann.post(path + "/delete", comment_id=by_text["0"]["comment_id"])  # the author of the post may
+    bob.post(path + "/delete", 404, comment_id=by_text["1"]["comment_id"])
+    bob.post(f"/posts/{post_id}/like", liked=True)
+    bob.post(path + "/delete", 404, comment_id=f"like#{bob.id}")
+    assert ann.get("/feed", include_own="true")["posts"][0]["comment_count"] == 3
+
+    bob.post("/friends/block", target_user_id=cat.id)
+    assert {c["author_name"] for c in cat.get(path)["comments"]} == {"cat"}
+    assert {c["author_name"] for c in bob.get(path)["comments"]} == {"bob"}
+
+
+def test_strangers_cannot_reach_a_post(ann, bob):
+    post_id = ann.post("/posts", content="x")["post_id"]
+    bob.get(f"/posts/{post_id}/comments", 404)
+    bob.post(f"/posts/{post_id}/comments", 404, content="x")
+    bob.post(f"/posts/{post_id}/like", 404, liked=True)
+    bob.post(f"/posts/{post_id}/delete", 404)
+    bob.call("PUT", f"/posts/{post_id}", {"content": "x"}, 404)
+
+
+def test_transaction_conflicts_are_tried_again(ann, monkeypatch):
+    import db
+    client = db.resource().meta.client
+    real, calls = client.transact_write_items, []
+
+    def busy_twice(**kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            raise client.exceptions.TransactionCanceledException(
+                {"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": [{"Code": "TransactionConflict"}]}, "x")
+        return real(**kwargs)
+
+    monkeypatch.setattr(client, "transact_write_items", busy_twice)
+    post_id = ann.post("/posts", content="x")["post_id"]
+    ann.post(f"/posts/{post_id}/like", liked=True)
+    assert len(calls) == 3
+
+
 def test_file_relay(ann, bob, monkeypatch):
     import boto3
     import plans

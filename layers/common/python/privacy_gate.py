@@ -31,6 +31,11 @@ def check_access(from_user: str, to_user: str, operation: str) -> dict:
     return {"allowed": False, "reason": "relationship_not_connected"}
 
 
+def is_blocked(user_id: str, other: str) -> bool:
+    """Whether either of the two blocked the other."""
+    return any((row or {}).get("status") == "blocked" for row in (get_row(user_id, other), get_row(other, user_id)))
+
+
 def relationships(user_id: str) -> list[dict]:
     return query(RELATIONSHIPS_TABLE, KeyConditionExpression=Key("from_user").eq(user_id))
 

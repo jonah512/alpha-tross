@@ -1,5 +1,5 @@
 import { api, signOut } from "./api";
-import { bar, findInInbox, load, markRead, nameOf, recipients, refresh, relay, reply, shortId, when } from "./data";
+import { bar, createPost, findInInbox, load, markRead, nameOf, recipients, relay, reply, shortId, when } from "./data";
 import { output, print } from "./output";
 
 export const PAGE_NAMES = ["home", "messages", "friends", "feed"];
@@ -67,9 +67,8 @@ const COMMANDS = {
   }],
   post: ["post <text>", "publish a post to all friends", async (input) => {
     if (!input) fail("Usage: post <text>");
-    await api("POST", "/posts", { content: input });
+    await createPost(input);
     print("Posted.");
-    await refresh("feed");
   }],
   invite: ["invite", "create a one-time invite link", async () => {
     const { link } = await api("POST", "/invite");

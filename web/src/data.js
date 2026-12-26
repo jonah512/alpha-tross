@@ -1,4 +1,4 @@
-import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, QueryClient, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "./api";
 
@@ -74,6 +74,53 @@ export async function reply(message, text) {
   await api("POST", "/relay", { to_user_id: message.from_user, message: text, in_reply_to: message.message_id });
   if (!message.read) await markRead(message);
   await refresh("overview", "sent", ...(message.from_user === message.to_user ? ["inbox"] : []));
+}
+
+// ---------- posts ----------
+
+// The feed is read from an index that lags a little, so after a change the cache is corrected
+// instead of asking again, which could bring the old state back.
+const changeFeed = (change) => queryClient.setQueryData(["feed"], (posts) => posts && change(posts));
+const changePost = (id, change) => changeFeed((posts) => posts.map((p) => (p.post_id === id ? { ...p, ...change(p) } : p)));
+
+export async function createPost(content) {
+  const post = await api("POST", "/posts", { content });
+  changeFeed((posts) => [post, ...posts.filter((p) => p.post_id !== post.post_id)]);
+}
+
+export async function updatePost(id, content) {
+  const post = await api("PUT", `/posts/${id}`, { content });
+  changePost(id, () => post);
+}
+
+export async function deletePost(id) {
+  await api("POST", `/posts/${id}/delete`);
+  changeFeed((posts) => posts.filter((p) => p.post_id !== id));
+}
+
+export async function likePost(id, liked) {
+  await api("POST", `/posts/${id}/like`, { liked });
+  changePost(id, (p) => (p.liked === liked ? {} : { liked, like_count: p.like_count + (liked ? 1 : -1) }));
+}
+
+export const useComments = (id) => useInfiniteQuery({
+  queryKey: ["comments", id],
+  queryFn: ({ pageParam }) => api("GET", `/posts/${id}/comments?limit=20${olderThan(pageParam)}`),
+  initialPageParam: null,
+  getNextPageParam: (page) => page.next,
+  staleTime: 5_000,
+});
+
+export async function addComment(id, content) {
+  await api("POST", `/posts/${id}/comments`, { content });
+  changePost(id, (p) => ({ comment_count: p.comment_count + 1 }));
+  await queryClient.invalidateQueries({ queryKey: ["comments", id] });
+}
+
+export async function deleteComment(id, commentId) {
+  await api("POST", `/posts/${id}/comments/delete`, { comment_id: commentId });
+  changePost(id, (p) => ({ comment_count: Math.max(0, p.comment_count - 1) }));
+  await queryClient.invalidateQueries({ queryKey: ["comments", id] });
 }
 
 /** Everyone a message can go to: each friend, each friend's agents, and the user's own agents. */
