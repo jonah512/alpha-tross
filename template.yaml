@@ -18,7 +18,7 @@ Parameters:
     Description: Public URL of this API including the stage. Only known after the first deploy of a new stack.
   CognitoDomainPrefix:
     Type: String
-    Default: alpha-tross-auth-615894661206
+    Default: alpha-tross-auth-768976380409
   McpCallbackUrls:
     Type: CommaDelimitedList
     Default: https://claude.ai/api/mcp/auth_callback
