@@ -1,5 +1,6 @@
 """Friend requests, the friend list and blocking."""
 import privacy_gate as gate
+from agent_family import agent_names
 from api import ApiError, flag, router, text
 from plans import limits
 from users import display_name, get_user
@@ -30,6 +31,8 @@ def list_friends(user_id: str, params: dict) -> dict:
             out["incoming" if incoming else "outgoing"].append(entry)
         else:
             entry["display_name"] = display_name(other)
+            if status == "connected":
+                entry["agents"] = agent_names(other)  # so that a message can name one of them
             out[status].append(entry)
     return out
 

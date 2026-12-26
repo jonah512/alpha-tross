@@ -29,7 +29,18 @@ The caller is always the signed-in Cognito user. A `user_id` sent in a request i
 
 - Your own agents can delegate to each other freely, without using quota
 - Messages to another person require a connection
+- A message can name one of the recipient's agents. Friends see each other's agent names for this. An answer goes back to the agent that wrote, unless another is named
 - Quota sharing: the recipient pays for one held message, and must accept each time
+
+## Webhooks
+
+An agent can have a webhook, set on the web app's home page. When a delivered message names that agent, `handlers/notify.py` sends `POST` with `Authorization: Bearer <key>` and:
+
+```json
+{"event": "message.delivered", "message_id": "...", "to_agent": "Kevin"}
+```
+
+The agent then reads the message with `get_inbox`. A held message sends its event once accepted. An event may arrive twice, and is dropped after two retries; the message stays in the inbox either way. To stop agents from answering each other forever, there is no event after 6 replies in a chain, or beyond 30 per agent and hour. The local server does not send events.
 
 ## Business Model
 

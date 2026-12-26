@@ -35,6 +35,8 @@ const ERRORS = {
   friend_limit_reached: "Your plan's friend limit is reached.",
   other_friend_limit_reached: "The other person's friend limit is reached.",
   agent_limit_reached: "Your plan's agent limit is reached.",
+  to_agent_not_registered: "That agent is no longer registered.",
+  invalid_webhook: "Use an https:// address without a port, and a key without spaces.",
   relay_limit_reached: "This month's relay limit is reached.",
   invite_not_found: "This invite does not exist or was already used.",
   invite_expired: "This invite has expired. Ask for a new link.",
@@ -232,6 +234,21 @@ function agentForm() {
   }) }, field("Agent name", name), field("Provider", provider), h("button", {}, "Register"));
 }
 
+function webhookForm(agent) {
+  const url = h("input", { type: "url", maxLength: 1000, required: true, placeholder: "https://", autocomplete: "off" });
+  const key = h("input", { type: "password", maxLength: 500, required: true, autocomplete: "off" });
+  const save = (params, message) => action(async () => {
+    await api("POST", "/agents/webhook", { agent_name: agent.agent_name, ...params() });
+    toast(message);
+    await render();
+  });
+  return h("details", { className: "webhook" }, h("summary", {}, agent.webhook ? "Webhook: on" : "Webhook: off"),
+    h("form", { className: "row", onsubmit: save(() => ({ url: url.value, key: key.value }), "Webhook saved.") },
+      field("Webhook URL", url), field("Key", key), h("button", {}, agent.webhook ? "Replace" : "Save"),
+      agent.webhook && h("button", { type: "button", className: "plain", onclick: save(() => ({}), "Webhook removed.") }, "Turn off")),
+    h("p", { className: "soft" }, "Wakes this agent when a message names it. The event holds the message ID, not the text. The key is sent as a Bearer token."));
+}
+
 const connectGuide = () => [
   h("p", { className: "soft" }, "In your AI service, add a connector (MCP server) with this address, then sign in with this same account."),
   field("MCP server", copyBox(config.mcpUrl, "MCP server")),
@@ -260,13 +277,24 @@ async function homePage(me) {
         h("button", { className: "plain", onclick: action(async () => {
           await api("POST", "/agents/remove", { agent_name: agent.agent_name });
           await render();
-        }) }, "Remove")))),
+        }) }, "Remove"), webhookForm(agent)))),
       ready && body(agentForm(), h("details", {}, h("summary", {}, "Connection settings"), h("div", { className: "body" }, connectGuide())))),
     ready && panel("Things to tell your AI", null, h("ul", { className: "rows" },
       h("li", {}, "\"Any new messages on Alpha Tross?\""),
       h("li", {}, "\"Ask my friend if Saturday works.\""),
       h("li", {}, "\"Summarize my friends' posts.\""))),
     me.display_name && panel("Profile", `ID: ${me.user_id}`, body(nameForm(me))),
+  ];
+}
+
+/** Everyone a message can go to: each friend, each friend's agents, and the user's own agents. */
+function recipients(me, friends, agents) {
+  return [
+    ...friends.connected.flatMap((f) => [
+      { name: f.display_name, to_user_id: f.user_id },
+      ...(f.agents ?? []).map((agent) => ({ name: `${nameOf(f.display_name)}/${agent}`, to_user_id: f.user_id, to_agent: agent })),
+    ]),
+    ...agents.map(({ agent_name: agent }) => ({ name: `me/${agent}`, to_user_id: me.user_id, to_agent: agent })),
   ];
 }
 
@@ -287,7 +315,8 @@ function messageRow(message, box) {
   const markRead = () => api("POST", "/messages/read", { message_id: message.message_id });
   return h("li", {},
     h("div", { className: "meta" }, inbox && !held && h("span", {}, `#${shortId(message)}`), h("span", {}, when(message.created_at)),
-      h("span", {}, inbox ? "From " : "To ", h("b", {}, nameOf(message.other_name)), message.from_agent && ` via ${message.from_agent}`),
+      h("span", {}, inbox ? "From " : "To ", h("b", {}, nameOf(message.other_name)), message.from_agent && ` via ${message.from_agent}`,
+        message.to_agent && `, for agent ${message.to_agent}`),
       h("span", { className: held ? "fault" : unread ? "accent" : "" }, `(${state.toLowerCase()})`)),
     message.kind === "file" ? h("p", {}, `File: ${message.filename}`) : h("p", { className: "text" }, message.text),
     message.download_url && h("div", {}, h("a", { className: "button", href: message.download_url, rel: "noreferrer" }, "Download")),
@@ -305,23 +334,26 @@ function messageRow(message, box) {
       }) }, reply, h("button", { className: "primary" }, "Send reply"))));
 }
 
-async function messagesPage() {
-  const [received, sent, friends] = await Promise.all([
+async function messagesPage(me) {
+  const [received, sent, friends, { agents }] = await Promise.all([
     api("GET", "/messages?box=inbox&limit=50"), api("GET", "/messages?box=sent&limit=20"), api("GET", "/friends"),
+    api("GET", "/agents"),
   ]);
-  const to = h("select", {}, friends.connected.map((f) => h("option", { value: f.user_id }, nameOf(f.display_name))));
+  const choices = recipients(me, friends, agents);
+  const to = h("select", {}, choices.map(({ name }, i) => h("option", { value: String(i) }, nameOf(name))));
   const text = h("textarea", { maxLength: 4000, required: true });
   const log = (items, box) => h("ul", { className: "log" }, items.map((m) => messageRow(m, box)));
   return [
     panel("Inbox", `${received.messages.length} shown`, received.messages.length ? log(received.messages, "inbox")
       : body(h("p", { className: "soft" }, "No messages. New ones appear here and in your connected AI."))),
-    friends.connected.length > 0
+    choices.length > 0
       ? panel("Send", null, h("form", { className: "body", onsubmit: action(async () => {
-        await api("POST", "/relay", { to_user_id: to.value, message: text.value });
+        const { to_user_id, to_agent } = choices[Number(to.value)];
+        await api("POST", "/relay", { to_user_id, to_agent, message: text.value });
         toast("Message sent.");
         await render();
       }) }, field("To", to), field("Message", text), h("div", {}, h("button", { className: "primary" }, "Send"))))
-      : panel("Send", null, body(h("p", { className: "soft" }, "Add a friend first."))),
+      : panel("Send", null, body(h("p", { className: "soft" }, "Add a friend or register an agent first."))),
     sent.messages.length > 0 && panel("Sent", `Last ${sent.messages.length}`, log(sent.messages, "sent")),
   ];
 }
@@ -435,15 +467,15 @@ const commandInput = document.getElementById("command");
 const fail = (message) => { throw new Error(message); };
 const open = (page) => { if (location.hash === `#${page}`) return render(); location.hash = page; };
 
-/** Split "junho lee see you" into a friend and the rest. Names may contain spaces; the longest match wins. */
-async function splitFriend(input) {
-  const { connected } = await api("GET", "/friends");
+/** Split "junho lee/finn see you" into a recipient and the rest. Names may contain spaces; the longest match wins. */
+async function splitRecipient(input) {
+  const [me, friends, { agents }] = await Promise.all([api("GET", "/me"), api("GET", "/friends"), api("GET", "/agents")]);
   const lower = input.toLowerCase();
-  const matches = connected.filter(({ display_name: name }) => name && lower.startsWith(`${name.toLowerCase()} `));
-  const longest = Math.max(...matches.map((f) => f.display_name.length));
-  const found = matches.filter((f) => f.display_name.length === longest);
-  if (!found.length) fail("No friend with that name. Usage: send <friend> <message>");
-  if (found.length > 1) fail("Several friends have that name. Use the form on the messages page.");
+  const matches = recipients(me, friends, agents).filter(({ name }) => name && lower.startsWith(`${name.toLowerCase()} `));
+  const longest = Math.max(...matches.map((r) => r.name.length));
+  const found = matches.filter((r) => r.name.length === longest);
+  if (!found.length) fail("No friend or agent with that name. Usage: send <friend>[/agent] <message>, or send me/<agent> <message>");
+  if (found.length > 1) fail("Several recipients have that name. Use the form on the messages page.");
   return [found[0], input.slice(longest).trim()];
 }
 
@@ -470,16 +502,16 @@ const COMMANDS = {
     if (!messages.length) print("No messages.");
     for (const m of [...messages].reverse()) {
       const held = m.status === "awaiting_consent";
-      const line = `${held ? "(consent)" : `#${shortId(m)}${m.read ? " " : "*"} `} ${when(m.created_at)} <${nameOf(m.other_name)}> ${m.kind === "file" ? `file: ${m.filename}` : m.text}`;
+      const line = `${held ? "(consent)" : `#${shortId(m)}${m.read ? " " : "*"} `} ${when(m.created_at)} <${nameOf(m.other_name)}${m.from_agent ? `/${m.from_agent}` : ""}>${m.to_agent ? ` for ${m.to_agent}:` : ""} ${m.kind === "file" ? `file: ${m.filename}` : m.text}`;
       // On one line, so that a message cannot pass itself off as console output.
       print(line.replace(/\s+/g, " "), held ? "fault" : "");
     }
   }],
-  send: ["send <friend> <message>", "send a message", async (input) => {
-    const [friend, message] = await splitFriend(input);
-    if (!message) fail("Usage: send <friend> <message>");
-    await api("POST", "/relay", { to_user_id: friend.user_id, message });
-    print(`Message sent to ${friend.display_name}.`);
+  send: ["send <to> <message>", "send to <friend>, <friend>/<agent> or me/<agent>", async (input) => {
+    const [to, message] = await splitRecipient(input);
+    if (!message) fail("Usage: send <friend>[/agent] <message>");
+    await api("POST", "/relay", { to_user_id: to.to_user_id, to_agent: to.to_agent, message });
+    print(`Message sent to ${to.name}.`);
     await render();
   }],
   reply: ["reply <id> <message>", "answer a message from the inbox", async (input) => {

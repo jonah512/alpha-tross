@@ -59,6 +59,7 @@ main { padding: 24px 12px 0; display: grid; gap: 26px; grid-template-columns: mi
 .row { display: flex; flex-wrap: wrap; gap: 8px 2ch; align-items: end; }
 .rows { padding-bottom: 8px; }
 .rows > li { padding: 3px 2ch; display: flex; flex-wrap: wrap; gap: 0 2ch; justify-content: space-between; align-items: center; }
+.rows .webhook { flex-basis: 100%; }
 
 .log { padding-bottom: 8px; }
 .log > li { padding: 7px 2ch; display: grid; gap: 2px; grid-template-columns: minmax(0, 1fr); }

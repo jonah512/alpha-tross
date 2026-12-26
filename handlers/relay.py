@@ -6,6 +6,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 
+from agent_family import is_registered
 from api import ApiError, flag, limit_of, router, text
 from db import MESSAGES_TABLE, get_table, now_iso, query, transact
 from messages import QUOTA_ERROR, deliver
@@ -22,17 +23,24 @@ def _s3():
 
 def relay(user_id: str, params: dict) -> dict:
     to_user = text(params, "to_user_id", 128)
+    to_agent = text(params, "to_agent", 40, required=False)
     reply_to = text(params, "in_reply_to", 64, required=False)
+    hops = None
     if reply_to:
         original = get_table(MESSAGES_TABLE).get_item(Key={"to_user": user_id, "message_id": reply_to}).get("Item")
         if not original or original["from_user"] != to_user:
             raise ApiError(404, "message_not_found", "The message being answered was not found")
+        hops = int(original.get("hops", 0)) + 1  # notify.py stops waking agents in long chains
+        # An answer goes back to the agent that wrote, unless that agent is gone.
+        sender = original.get("from_agent")
+        if not to_agent and sender and is_registered(to_user, sender):
+            to_agent = sender
     return deliver(
         user_id, to_user,
         text(params, "from_agent", 40, required=False),
-        text(params, "to_agent", 40, required=False),
+        to_agent,
         quota_share=flag(params, "quota_share"),
-        kind="text", text=text(params, "message", 4000), in_reply_to=reply_to,
+        kind="text", text=text(params, "message", 4000), in_reply_to=reply_to, hops=hops,
     )
 
 

@@ -45,7 +45,10 @@ def create_storage() -> None:
     client = boto3.client("dynamodb")
     for resource in TEMPLATE["Resources"].values():
         if resource["Type"] == "AWS::DynamoDB::Table":
-            client.create_table(**resource["Properties"])
+            table = dict(resource["Properties"])
+            if "StreamSpecification" in table:  # CloudFormation leaves out what the API requires
+                table["StreamSpecification"] = {"StreamEnabled": True, **table["StreamSpecification"]}
+            client.create_table(**table)
     boto3.client("s3").create_bucket(Bucket=os.environ["S3_BUCKET"])
 
 
@@ -55,6 +58,8 @@ def _routes():
             continue
         module, _, function = resource["Properties"]["Handler"].rpartition(".")
         for event in resource["Properties"].get("Events", {}).values():
+            if event["Type"] != "Api":
+                continue
             props = event["Properties"]
             pattern = re.sub(r"\\{(\w+)\\}", r"(?P<\1>[^/]+)", re.escape(props["Path"]))
             public = props.get("Auth", {}).get("Authorizer") == "NONE"
