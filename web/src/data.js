@@ -1,4 +1,5 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { api } from "./api";
 
 // Server data lives in one cache. Pages and commands share it, so opening a page again within
@@ -9,17 +10,43 @@ export const queryClient = new QueryClient({
   } },
 });
 
+const PAGE_SIZE = 10;
+const olderThan = (before) => (before ? `&before=${encodeURIComponent(before)}` : "");
+
 const QUERIES = {
   overview: () => api("GET", "/overview"),
-  inbox: async () => (await api("GET", "/messages?box=inbox&limit=50")).messages,
-  sent: async () => (await api("GET", "/messages?box=sent&limit=20")).messages,
+  inbox: (before) => api("GET", `/messages?box=inbox&limit=${PAGE_SIZE}${olderThan(before)}`),
+  sent: (before) => api("GET", `/messages?box=sent&limit=${PAGE_SIZE}${olderThan(before)}`),
   feed: async () => (await api("GET", "/feed?include_own=true&limit=50")).posts,
 };
 // Friends write to the inbox and the feed at any time, so those are asked again sooner.
 const FRESH_FOR = { overview: 30_000, inbox: 5_000, sent: 30_000, feed: 5_000 };
-const options = (name) => ({ queryKey: [name], queryFn: QUERIES[name], staleTime: FRESH_FOR[name] });
+const options = (name, before) => ({
+  queryKey: before ? [name, before] : [name], queryFn: () => QUERIES[name](before), staleTime: FRESH_FOR[name],
+});
 
 export const useData = (name) => useQuery(options(name));
+
+/** One page of messages at a time. The page on view stays until the next one has arrived. */
+export function usePages(name) {
+  const [trail, setTrail] = useState([]); // the `before` of every page after the first
+  const query = useQuery({ ...options(name, trail.at(-1)), placeholderData: keepPreviousData });
+  const next = !query.isPlaceholderData && query.data?.next;
+  return {
+    query,
+    number: trail.length + 1,
+    newer: trail.length > 0 && (() => setTrail(trail.slice(0, -1))),
+    older: next && (() => setTrail([...trail, next])),
+  };
+}
+
+/** Inbox messages that `matches` accepts: from the pages seen so far, or else from the latest 50. */
+export async function findInInbox(matches) {
+  const seen = queryClient.getQueriesData({ queryKey: ["inbox"] }).flatMap(([, page]) => page?.messages ?? []);
+  const unique = [...new Map(seen.map((m) => [m.message_id, m])).values()].filter(matches);
+  return unique.length ? unique : (await api("GET", "/messages?box=inbox&limit=50")).messages.filter(matches);
+}
+
 /** For commands. `fresh` asks the server even if the cache is recent. */
 export const load = (name, fresh = false) => queryClient.fetchQuery({ ...options(name), ...(fresh && { staleTime: 0 }) });
 export const prefetch = (name) => queryClient.prefetchQuery(options(name));
@@ -37,7 +64,9 @@ export async function markRead(message) {
   await api("POST", "/messages/read", { message_id: message.message_id });
   if (message.read) return;
   // The result is known, so the cache is corrected instead of asking again.
-  queryClient.setQueryData(["inbox"], (items) => items?.map((m) => (m.message_id === message.message_id ? { ...m, read: true } : m)));
+  queryClient.setQueriesData({ queryKey: ["inbox"] }, (page) => page && {
+    ...page, messages: page.messages.map((m) => (m.message_id === message.message_id ? { ...m, read: true } : m)),
+  });
   queryClient.setQueryData(["overview"], (data) => data && { ...data, unread: Math.max(0, data.unread - 1) });
 }
 

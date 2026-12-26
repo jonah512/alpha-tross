@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { markRead, nameOf, recipients, refresh, relay, reply, shortId, useData, when } from "../data";
+import { markRead, nameOf, recipients, refresh, relay, reply, shortId, useData, usePages, when } from "../data";
 import { print } from "../output";
 import { Body, Button, Field, Form, Loaded, Note, Panel, Submit } from "../ui";
 
@@ -66,6 +66,21 @@ const Log = ({ items, inbox }) => (
   <ul className="log">{items.map((m) => <Message key={m.message_id} message={m} inbox={inbox} />)}</ul>
 );
 
+function Pager({ pages: { number, newer, older } }) {
+  if (!newer && !older && number === 1) return null;
+  const go = (move) => (button) => {
+    button.closest(".panel").scrollIntoView({ block: "start" });
+    move();
+  };
+  return (
+    <div className="pager">
+      {newer && <Button kind="plain" onAction={go(newer)}>Newer</Button>}
+      <span className="soft" aria-live="polite">{`Page ${number}`}</span>
+      {older && <Button kind="plain" onAction={go(older)}>Older</Button>}
+    </div>
+  );
+}
+
 function SendForm({ overview }) {
   const choices = recipients(overview);
   if (!choices.length) return <Note>Add a friend or register an agent first.</Note>;
@@ -87,19 +102,22 @@ function SendForm({ overview }) {
 }
 
 export function Messages() {
-  const [overview, inbox, sent] = [useData("overview"), useData("inbox"), useData("sent")];
+  const [overview, inbox, sent] = [useData("overview"), usePages("inbox"), usePages("sent")];
+  const sentCount = sent.query.data?.messages.length;
   return (
     <>
-      <Panel title="Inbox" info={inbox.data && `${inbox.data.length} shown`}>
-        <Loaded query={inbox}>
-          {(items) => (items.length ? <Log items={items} inbox />
+      <Panel title="Inbox" info={`Page ${inbox.number}`}>
+        <Loaded query={inbox.query}>
+          {({ messages }) => (messages.length ? <Log items={messages} inbox />
             : <Note>No messages. New ones appear here and in your connected AI.</Note>)}
         </Loaded>
+        <Pager pages={inbox} />
       </Panel>
       <Panel title="Send"><Loaded query={overview}>{(data) => <SendForm overview={data} />}</Loaded></Panel>
-      {(sent.isError || sent.data?.length > 0) && (
-        <Panel title="Sent" info={sent.data && `Last ${sent.data.length}`}>
-          <Loaded query={sent}>{(items) => <Log items={items} />}</Loaded>
+      {(sent.query.isError || sentCount > 0 || sent.number > 1) && (
+        <Panel title="Sent" info={`Page ${sent.number}`}>
+          <Loaded query={sent.query}>{({ messages }) => <Log items={messages} />}</Loaded>
+          <Pager pages={sent} />
         </Panel>
       )}
     </>

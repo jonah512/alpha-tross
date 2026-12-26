@@ -69,6 +69,7 @@ TOOLS = {
                    }, ("to_user_id", "message")),
     "get_inbox": _tool(relay.get_messages, "Read received or sent messages, newest first.", {
         "box": {"type": "string", "enum": ["inbox", "sent"]}, "unread_only": BOOL, "limit": LIMIT,
+        "before": _about("For older messages: the `next` value of the previous result"),
     }, read_only=True),
     "mark_read": _tool(relay.mark_read, "Mark a received message as read.", {"message_id": STR}, ("message_id",)),
     "respond_quota_request": _tool(relay.respond_quota_request, "Accept or decline paying for a held message. "

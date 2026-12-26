@@ -64,6 +64,8 @@ main { padding: 24px 12px 0; display: grid; gap: 26px; grid-template-columns: mi
 .log { padding-bottom: 8px; }
 .log > li { padding: 7px 2ch; display: grid; gap: 2px; grid-template-columns: minmax(0, 1fr); }
 .log > li + li { border-top: 1px dashed var(--line); }
+.pager { display: flex; align-items: center; gap: 2ch; padding: 0 2ch 10px; }
+.panel { scroll-margin-top: 1em; }
 .meta { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--soft); }
 .meta b { color: var(--accent); font-weight: inherit; }
 .text { white-space: pre-wrap; padding-left: 2ch; }
