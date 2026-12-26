@@ -2,9 +2,16 @@ import { print } from "./output";
 import { createStore } from "./store";
 
 export const config = window.ALPHA_TROSS;
-const storage = sessionStorage;
+const storage = sessionStorage; // for this tab: a sign-in under way, an invite
+const tokens = localStorage; // for all tabs, and kept when the browser closes
 
-export const signedIn = createStore(Boolean(storage.getItem("idToken")));
+export const signedIn = createStore(Boolean(tokens.getItem("idToken")));
+// Signing in or out in one tab does the same in the others. The key is null when all is cleared.
+addEventListener("storage", ({ key, storageArea }) => {
+  if (storageArea !== tokens || (key !== "idToken" && key !== null)) return;
+  const active = Boolean(tokens.getItem("idToken"));
+  if (active !== signedIn.get()) signedIn.set(active);
+});
 export const invite = createStore(storage.getItem("invite"));
 
 // ---------- sign-in (Cognito hosted page, authorization code + PKCE) ----------
@@ -25,12 +32,20 @@ export async function signIn() {
 }
 
 export function signInAsTestUser(id) {
-  storage.setItem("idToken", `dev:${id}`);
+  tokens.setItem("idToken", `dev:${id}`);
   signedIn.set(true);
 }
 
 export function signOut() {
+  const refreshToken = tokens.getItem("refreshToken");
   storage.clear();
+  tokens.clear();
+  if (refreshToken) {
+    // It would stay valid for weeks. The answer does not matter: this browser has forgotten it anyway.
+    fetch(`${config.cognitoDomain}/oauth2/revoke`, {
+      method: "POST", mode: "no-cors", keepalive: true, body: new URLSearchParams({ client_id: config.clientId, token: refreshToken }),
+    }).catch(() => {});
+  }
   if (config.devUsers) return void location.assign("/");
   location.assign(`${config.cognitoDomain}/logout?${new URLSearchParams({ client_id: config.clientId, logout_uri: redirectUri })}`);
 }
@@ -39,10 +54,11 @@ async function fetchTokens(params) {
   const response = await fetch(`${config.cognitoDomain}/oauth2/token`, {
     method: "POST", body: new URLSearchParams({ client_id: config.clientId, ...params }),
   });
+  if (response.status >= 500 || response.status === 429) throw new Error("The sign-in service is not available.");
   if (!response.ok) return false;
-  const tokens = await response.json();
-  storage.setItem("idToken", tokens.id_token);
-  if (tokens.refresh_token) storage.setItem("refreshToken", tokens.refresh_token);
+  const issued = await response.json();
+  tokens.setItem("idToken", issued.id_token);
+  if (issued.refresh_token) tokens.setItem("refreshToken", issued.refresh_token);
   return true;
 }
 
@@ -94,21 +110,21 @@ let refreshing;
 export async function api(method, path, body, retry = true) {
   const response = await fetch(config.apiUrl + path, {
     method,
-    headers: { Authorization: `Bearer ${storage.getItem("idToken")}`, ...(body && { "Content-Type": "application/json" }) },
+    headers: { Authorization: `Bearer ${tokens.getItem("idToken")}`, ...(body && { "Content-Type": "application/json" }) },
     body: body && JSON.stringify(body),
   }).catch(() => { throw new Error("Cannot reach the server. Try again shortly."); });
   if (response.status === 401) {
-    const token = storage.getItem("refreshToken");
+    const token = tokens.getItem("refreshToken");
     if (retry && token) {
       refreshing ??= fetchTokens({ grant_type: "refresh_token", refresh_token: token })
         .catch(() => { throw new Error("Cannot reach the server. Try again shortly."); })
         .finally(() => { refreshing = null; });
       if (await refreshing) return api(method, path, body, false);
     }
-    storage.removeItem("idToken");
-    storage.removeItem("refreshToken");
+    tokens.removeItem("idToken");
+    tokens.removeItem("refreshToken");
     signedIn.set(false); // main.jsx then clears what is on the page
-    throw Object.assign(new Error("Your session expired. Sign in again."), { status: 401 });
+    throw Object.assign(new Error("Your session ended. Sign in again."), { status: 401 });
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error("The request failed. Try again shortly."), { code: data.error, status: response.status });

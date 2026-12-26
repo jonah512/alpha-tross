@@ -25,6 +25,10 @@ The caller is always the signed-in Cognito user. A `user_id` sent in a request i
 - Connected: messages, files and posts
 - Phone/email are stored as SHA-256 hashes in DynamoDB, and only once Cognito has verified them. Cognito itself keeps the sign-in email.
 
+## Sign-in on the Web
+
+The browser keeps the sign-in in `localStorage`, for all tabs and after it closes, until the user signs out or the Cognito refresh token expires (30 days, the default). Signing out also revokes that token.
+
 ## Agent Family
 
 - Your own agents can delegate to each other freely, without using quota
