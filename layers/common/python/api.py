@@ -6,7 +6,6 @@ in the body, query or tool arguments is never used to decide who is calling.
 import base64
 import json
 import logging
-import os
 from decimal import Decimal
 
 from users import ensure_user
@@ -36,7 +35,7 @@ def respond(status: int, body=None) -> dict:
         "headers": {
             "Content-Type": "application/json; charset=utf-8",
             "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": os.environ.get("WEB_BASE_URL", "http://localhost:3000"),
+            "Access-Control-Allow-Origin": "*",
         },
         "body": "" if body is None else dumps(body),
     }
